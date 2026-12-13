@@ -76,6 +76,11 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        // The battery-exemption prompt is chained HERE, after the permission
+        // dialog is dismissed: launching both back-to-back on first connect
+        // stacked two system dialogs on top of each other. Either outcome
+        // (granted/denied) proceeds to it — it is a separate ask.
+        maybeRequestBatteryExemption()
         if (granted) {
             appState.updateNotificationsBlocked(false)
         } else {
@@ -119,6 +124,13 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
         appState.updateVpnMode(prefs.getBoolean(Constants.PREF_VPN_ENABLED, false))
+        // Tor runs in its own process and survives this activity's process
+        // death; restore its state instead of defaulting to Disconnected
+        // (which refused the VPN toggle — "Connect to Tor first" — while
+        // Tor was actually up). Exit IP refills via the next broadcast.
+        if (prefs.getBoolean(Constants.PREF_TOR_CONNECTED, false)) {
+            appState.updateConnectionState(ConnectionState.Connected(""))
+        }
         appState.updateKillSwitch(KillSwitch.isEnabledInPrefs(this))
         appState.updateAutoStart(prefs.getBoolean(Constants.PREF_AUTO_START, false))
         appState.updateSnowflake(prefs.getBoolean(Constants.PREF_SNOWFLAKE_ENABLED, false))
@@ -200,12 +212,8 @@ class MainActivity : ComponentActivity() {
             val p = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
             p.edit().putBoolean(Constants.PREF_AUTO_START, enabled).apply()
         }
-        appState.onImportBridges = { bridges ->
-            // Reuse the bridgeConfig instance created earlier in onCreate
-            // (don't shadow it with a new instance here).
-            bridgeConfig.setCustomBridges(bridges)
-        }
-
+        // (Custom-bridge import is handled directly by BridgeScreen via
+        // BridgeConfig; there is no MainActivity callback for it.)
         // ── Circuit Viewer ──────────────────────────────────────────
         appState.onRefreshCircuits = {
             sendCommandToService(Constants.ACTION_GET_CIRCUITS)
@@ -266,8 +274,10 @@ class MainActivity : ComponentActivity() {
     }
 
     fun startTor() {
+        // Notification permission first; the battery prompt is chained in
+        // its result callback (see notificationPermissionLauncher) so the
+        // two system dialogs never stack.
         maybeRequestNotificationPermission()
-        maybeRequestBatteryExemption()
         appState.updateConnectionState(ConnectionState.Connecting(progress = 0))
         sendCommandToService(Constants.ACTION_START_TOR)
     }
@@ -290,12 +300,16 @@ class MainActivity : ComponentActivity() {
      * background, where an activity result would never be delivered.
      */
     private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            maybeRequestBatteryExemption()
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             this, android.Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
             appState.updateNotificationsBlocked(false)
+            maybeRequestBatteryExemption()
             return
         }
         // Re-requesting after a denial is a no-op on Android, so the flag only
@@ -379,7 +393,15 @@ class MainActivity : ComponentActivity() {
 
         val intent = Intent(this, TorVpnService::class.java)
         intent.action = Constants.ACTION_STOP_VPN
-        startService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        // Also tell TorService so its kill-switch drops VPN mode. Its
+        // handler demotes/stops itself when Tor is idle (stopIfIdle), so
+        // this trailing intent no longer resurrects a foreground service
+        // after ACTION_STOP_TOR's stopSelfResult.
         sendCommandToService(Constants.ACTION_STOP_VPN)
     }
 

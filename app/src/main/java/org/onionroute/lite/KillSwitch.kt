@@ -4,7 +4,6 @@
 package org.onionroute.lite
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.util.Log
 
 /**
@@ -36,13 +35,6 @@ class KillSwitch(private val context: Context) {
             Log.w(tag, "Non-VPN mode — cannot enforce traffic blocking")
         }
         onKillSwitchTriggered?.invoke()
-    }
-
-    @Suppress("DEPRECATION")
-    fun isNetworkAvailable(): Boolean {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val activeNetwork = cm.activeNetworkInfo
-        return activeNetwork?.isConnectedOrConnecting == true
     }
 
     companion object {

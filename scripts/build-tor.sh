@@ -39,6 +39,15 @@ ABI="${1:-armeabi-v7a}"
 NDK_PATH="${2:-${ANDROID_NDK_HOME:-/opt/android-ndk}}"
 OUTPUT_DIR="${3:-./app/src/main/jniLibs/${ABI}}"
 
+# Resolve OUTPUT_DIR and NDK_PATH to absolute paths BEFORE any `cd` below
+# (same pattern as build-tun2socks.sh). Without this a relative OUTPUT_DIR
+# resolves against whichever build subdirectory the script has cd'ed into.
+mkdir -p "${OUTPUT_DIR}"
+OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
+if [ -d "${NDK_PATH}" ]; then
+    NDK_PATH="$(cd "${NDK_PATH}" && pwd)"
+fi
+
 # ── Version Configuration ─────────────────────────────────────
 TOR_VERSION="0.4.9.8"
 TOR_DIR="tor-${TOR_VERSION}"
@@ -46,8 +55,11 @@ TOR_SHA256="ac1f394e2dd2ab0877d27d928fd0d9e86662fe3ca6afdffb9fd9b6f0f96d05de"
 
 # Dependency versions
 LIBEVENT_VERSION="2.1.12-stable"
-OPENSSL_VERSION="1.1.1w"
+LIBEVENT_SHA256="92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb"
+OPENSSL_VERSION="3.0.15"
+OPENSSL_SHA256="23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533"
 ZLIB_VERSION="1.3.1"
+ZLIB_SHA256="9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
 
 # ── ABI-specific configuration ────────────────────────────────
 # Each ABI requires a different NDK compiler prefix, CFLAGS,
@@ -109,10 +121,10 @@ export SYSROOT="${TOOLCHAIN}/sysroot"
 
 # Security hardening flags — ENABLED for F-Droid compliance
 # ABI-specific march flags are included
-export CFLAGS="-Os -fPIE -fPIC ${ABI_CFLAGS} -fstack-protector-strong -D_FORTIFY_SOURCE=2"
-export LDFLAGS="-Os -fPIE -fPIC ${ABI_CFLAGS} -static-libstdc++ -Wl,-z,relro -Wl,-z,now"
+export CFLAGS="-Os -fPIE -fPIC ${ABI_CFLAGS} -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map=$(pwd)=. -ffile-prefix-map=${NDK_PATH}=."
+export LDFLAGS="-Os -fPIE -fPIC ${ABI_CFLAGS} -static-libstdc++ -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none"
 
-# OpenSSL 1.1.1w's Configure script hardcodes a check for GCC-style
+# OpenSSL ${OPENSSL_VERSION}'s Configure script hardcodes a check for GCC-style
 # compiler names (e.g. arm-linux-androideabi-gcc) which were removed
 # from NDK in r23. We create symlinks from the old GCC names to the
 # new Clang compilers so OpenSSL's Configure can find them.
@@ -146,7 +158,7 @@ mkdir -p "${BUILD_DIR}"
 
 if [ ! -d "${BUILD_DIR}/${TOR_DIR}" ]; then
     echo "Downloading Tor ${TOR_VERSION}..."
-    curl -L "https://dist.torproject.org/tor-${TOR_VERSION}.tar.gz" -o "${BUILD_DIR}/tor.tar.gz"
+    curl --fail -L "https://dist.torproject.org/tor-${TOR_VERSION}.tar.gz" -o "${BUILD_DIR}/tor.tar.gz"
 
     # Verify checksum if available (non-placeholder)
     if [ "${TOR_SHA256}" != "placeholder-verify-on-release" ]; then
@@ -171,7 +183,9 @@ if [ ! -f "${DEPS_PREFIX}/lib/libz.a" ]; then
     echo "Building zlib ${ZLIB_VERSION} for ${ABI}..."
     ZLIB_DIR="${BUILD_DIR}/zlib-${ZLIB_VERSION}"
     if [ ! -d "${ZLIB_DIR}" ]; then
-        curl -L "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" -o "${BUILD_DIR}/zlib.tar.gz"
+        curl --fail -L "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" -o "${BUILD_DIR}/zlib.tar.gz"
+        echo "Verifying zlib checksum..."
+        echo "${ZLIB_SHA256}  ${BUILD_DIR}/zlib.tar.gz" | sha256sum -c -
         # Verify it's actually a gzip file (not an HTML error page)
         if ! gzip -t "${BUILD_DIR}/zlib.tar.gz" 2>/dev/null; then
             echo "ERROR: Downloaded zlib is not a valid gzip file"
@@ -196,13 +210,19 @@ if [ ! -f "${DEPS_PREFIX}/lib/libssl.a" ]; then
     echo "Building OpenSSL ${OPENSSL_VERSION} for ${ABI}..."
     OSSL_DIR="${BUILD_DIR}/openssl-${OPENSSL_VERSION}"
     if [ ! -d "${OSSL_DIR}" ]; then
-        curl -L "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" -o "${BUILD_DIR}/openssl.tar.gz"
+        curl --fail -L "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" -o "${BUILD_DIR}/openssl.tar.gz"
+        echo "Verifying OpenSSL checksum..."
+        echo "${OPENSSL_SHA256}  ${BUILD_DIR}/openssl.tar.gz" | sha256sum -c -
         tar xzf "${BUILD_DIR}/openssl.tar.gz" -C "${BUILD_DIR}"
         rm "${BUILD_DIR}/openssl.tar.gz"
     fi
     cd "${OSSL_DIR}"
     # Clean any previous build artifacts for this ABI
     make clean 2>/dev/null || true
+    # OpenSSL 3's Configure REQUIRES ANDROID_NDK_ROOT for android targets
+    # (1.1.1w did not): "Failure! build file wasn't produced -
+    # $ANDROID_NDK_ROOT is not defined". Export it from the NDK path arg.
+    export ANDROID_NDK_ROOT="${NDK_PATH}"
     # NDK r23+ removed GCC; must pass CC/AR/RANLIB explicitly to
     # OpenSSL's Configure so it uses Clang from the LLVM toolchain.
     # -D__ANDROID_API__ tells OpenSSL the minimum API level.
@@ -223,7 +243,9 @@ if [ ! -f "${DEPS_PREFIX}/lib/libevent.a" ]; then
     echo "Building libevent ${LIBEVENT_VERSION} for ${ABI}..."
     LE_DIR="${BUILD_DIR}/libevent-${LIBEVENT_VERSION}"
     if [ ! -d "${LE_DIR}" ]; then
-        curl -L "https://github.com/libevent/libevent/releases/download/release-${LIBEVENT_VERSION}/libevent-${LIBEVENT_VERSION}.tar.gz" -o "${BUILD_DIR}/libevent.tar.gz"
+        curl --fail -L "https://github.com/libevent/libevent/releases/download/release-${LIBEVENT_VERSION}/libevent-${LIBEVENT_VERSION}.tar.gz" -o "${BUILD_DIR}/libevent.tar.gz"
+        echo "Verifying libevent checksum..."
+        echo "${LIBEVENT_SHA256}  ${BUILD_DIR}/libevent.tar.gz" | sha256sum -c -
         tar xzf "${BUILD_DIR}/libevent.tar.gz" -C "${BUILD_DIR}"
         rm "${BUILD_DIR}/libevent.tar.gz"
     fi

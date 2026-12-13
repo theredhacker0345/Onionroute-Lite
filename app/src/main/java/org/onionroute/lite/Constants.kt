@@ -12,7 +12,8 @@ package org.onionroute.lite
 object Constants {
 
     // ── App Info ──────────────────────────────────────────────
-    const val APP_VERSION = "1.0.0"
+    // Single source of truth: build.gradle versionName (BuildConfig).
+    val APP_VERSION: String get() = BuildConfig.VERSION_NAME
 
     // ── Tor Network Ports ──────────────────────────────────────
     const val TOR_SOCKS_PORT = 9050
@@ -116,7 +117,6 @@ object Constants {
     // ── Intent Actions (for IPC between Activity & Service) ───
     const val ACTION_START_TOR = "org.onionroute.lite.START_TOR"
     const val ACTION_STOP_TOR = "org.onionroute.lite.STOP_TOR"
-    const val ACTION_START_VPN = "org.onionroute.lite.START_VPN"
     const val ACTION_STOP_VPN = "org.onionroute.lite.STOP_VPN"
     const val ACTION_RESTART_VPN = "org.onionroute.lite.RESTART_VPN"
     const val ACTION_TOGGLE_SNOWFLAKE = "org.onionroute.lite.TOGGLE_SNOWFLAKE"
@@ -129,14 +129,12 @@ object Constants {
     const val ACTION_KINDNESS_UPDATE = "org.onionroute.lite.KINDNESS_UPDATE"
     const val ACTION_VPN_ALWAYS_ON = "org.onionroute.lite.VPN_ALWAYS_ON"
     const val ACTION_NEW_CIRCUIT = "org.onionroute.lite.NEW_CIRCUIT"
-    const val ACTION_IMPORT_BRIDGES = "org.onionroute.lite.IMPORT_BRIDGES"
     const val ACTION_KINDNESS_STATS = "org.onionroute.lite.KINDNESS_STATS"
     /** Broadcast when the Tor exit IP changes (or is first detected). */
     const val ACTION_EXIT_IP_UPDATE = "org.onionroute.lite.EXIT_IP_UPDATE"
 
     // ── Broadcast Extra Keys ──────────────────────────────────
     const val EXTRA_TOR_STATUS = "tor_status"
-    const val EXTRA_SNOWFLAKE_STATUS = "snowflake_status"
     const val EXTRA_VPN_STATUS = "vpn_status"
     const val EXTRA_KINDNESS_ACTIVE = "kindness_active"
     const val EXTRA_BYTES_UP = "bytes_up"
@@ -195,9 +193,10 @@ object Constants {
     const val SNOWFLAKE_FRONT_DOMAIN = "cdn.sstatic.net"
 
     // ── Tor Exit IP Check ─────────────────────────────────────
-    // Queried via the Tor SOCKS5 proxy (127.0.0.1:9050) every
-    // EXIT_IP_UPDATE_INTERVAL_MS to display the user's current Tor
-    // exit node IP. Response JSON: {"IsTor":true,"IP":"1.2.3.4"}
+    // Queried via the Tor SOCKS5 proxy (127.0.0.1:9050) to display the
+    // user's current Tor exit node IP. Probes are event-driven (NEWNYM /
+    // circuit events, 5-minute fallback); this interval is only the
+    // failure-backoff base. Response JSON: {"IsTor":true,"IP":"1.2.3.4"}
     const val EXIT_IP_CHECK_URL = "https://check.torproject.org/api/ip"
     const val EXIT_IP_UPDATE_INTERVAL_MS = 15_000L
 

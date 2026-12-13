@@ -77,6 +77,7 @@ class TorProcessManager(
  * enough not to be felt at connect time.
  */
 private const val RUNNABLE_PROBE_TIMEOUT_MS = 3_000L
+private const val VERIFY_CONFIG_TIMEOUT_MS = 10_000L
 
 /** How often awaitExit re-checks a still-running probe. */
 private const val EXIT_PROBE_POLL_MS = 50L
@@ -731,20 +732,52 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
             verifyBuilder.redirectErrorStream(true)
 
             val verifyProcess = verifyBuilder.start()
-            val verifyOutput = verifyProcess.inputStream.bufferedReader().readText()
-            val verifyResult = verifyProcess.waitFor()
+            // Bounded wait: readText()+waitFor() blocked forever on a wedged
+            // tor binary while holding TorService's startMutex, after which
+            // every later start was silently dropped by tryLock() until
+            // process death. Drain output on a thread (a full pipe would
+            // block tor's writes) and poll with awaitExit() instead.
+            val verifyOutput = StringBuilder()
+            val drainThread = Thread({
+                try {
+                    verifyProcess.inputStream.bufferedReader().forEachLine { line ->
+                        synchronized(verifyOutput) { verifyOutput.append(line).append('\n') }
+                    }
+                } catch (_: Exception) {
+                    // Stream closed by destroy() below — normal on timeout.
+                }
+            }, "TorVerifyDrain").apply { isDaemon = true }
+            drainThread.start()
+            val verifyExited = awaitExit(verifyProcess, VERIFY_CONFIG_TIMEOUT_MS)
+            if (!verifyExited) {
+                Log.e(tag, "Tor --verify-config did not exit within ${VERIFY_CONFIG_TIMEOUT_MS}ms — destroying")
+                verifyProcess.destroy()
+                try {
+                    drainThread.join(500)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                return false
+            }
+            try {
+                drainThread.join(500)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            val verifyOutputStr = synchronized(verifyOutput) { verifyOutput.toString() }
+            val verifyResult = verifyProcess.exitValue()
 
             if (verifyResult != 0) {
                 Log.e(tag, "Tor config verification failed (exit code $verifyResult)")
-                if (verifyOutput.isNotBlank()) {
-                    Log.e(tag, "Tor verify output: $verifyOutput")
+                if (verifyOutputStr.isNotBlank()) {
+                    Log.e(tag, "Tor verify output: $verifyOutputStr")
                 }
 
                 // Check for common errors in the output
-                if (verifyOutput.contains("Exec format error", ignoreCase = true) ||
-                    verifyOutput.contains("not found", ignoreCase = true) ||
-                    verifyOutput.contains("inaccessible", ignoreCase = true) ||
-                    verifyOutput.contains("Placeholder", ignoreCase = true)) {
+                if (verifyOutputStr.contains("Exec format error", ignoreCase = true) ||
+                    verifyOutputStr.contains("not found", ignoreCase = true) ||
+                    verifyOutputStr.contains("inaccessible", ignoreCase = true) ||
+                    verifyOutputStr.contains("Placeholder", ignoreCase = true)) {
                     Log.e(tag, "HINT: The native binary may be a placeholder stub or wrong architecture. " +
                         "Ensure ./scripts/build-all.sh ran successfully in CI.")
                 }
@@ -853,7 +886,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 // Use reflection to avoid compile-time reference to API 26+ method
                 val method = Process::class.java.getMethod("pid")
-                (method.invoke(p) as? Long) ?: -1L
+                // pid() returns Int — cast via Number (as? Long was always null).
+                (method.invoke(p) as? Number)?.toLong() ?: -1L
             } else {
                 // Fallback: try to read /proc/self on older APIs (best effort)
                 -1L

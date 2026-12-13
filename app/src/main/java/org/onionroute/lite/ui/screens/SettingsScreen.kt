@@ -87,6 +87,26 @@ fun SettingsScreen(appState: OnionRouteAppState) {
         SettingToggle("Kill Switch", "Block traffic if Tor disconnects", appState.isKillSwitchEnabled) { appState.updateKillSwitch(it) }
         SettingToggle("Auto-start", "Connect on device boot", appState.isAutoStart) { appState.updateAutoStart(it) }
 
+        // Promised in MainActivity's permission-denied path: without
+        // POST_NOTIFICATIONS there is no connection indicator and no
+        // Disconnect action in the notification shade.
+        if (appState.notificationsBlocked) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OnionRouteColors.Surface2)
+                    .border(1.dp, OnionRouteColors.StatusAmber, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = "Notifications are blocked — the connection indicator and the notification Disconnect button are unavailable. Re-enable notifications for OnionRoute Lite in system Settings.",
+                    style = OnionRouteTypography.LabelSmall.copy(color = OnionRouteColors.StatusAmber)
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
 
         // App Routing navigation

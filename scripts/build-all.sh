@@ -95,11 +95,6 @@ OVERALL_OK=true
 for ABI in "${SELECTED_ABIS[@]}"; do
     OUTPUT_DIR="${PROJECT_DIR}/app/src/main/jniLibs/${ABI}"
 
-    # Reset the run-level verdict at the top of every ABI so a failure in an
-    # earlier ABI cannot mask a later one, and so the verdict is decided purely
-    # by the file-presence check at the bottom of this iteration.
-    OVERALL_OK=true
-
     echo ""
     echo "╔═══════════════════════════════════════════╗"
     echo "║  Building for ABI: ${ABI}"
@@ -123,41 +118,45 @@ for ABI in "${SELECTED_ABIS[@]}"; do
     # does not prevent the others from being attempted.
 
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo " [1/4] Building Tor daemon [${ABI}]..."
+    echo " [1/5] Building Tor daemon [${ABI}]..."
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if bash "${SCRIPT_DIR}/build-tor.sh" "${ABI}" "${NDK_PATH}" "${OUTPUT_DIR}"; then
         COMPONENT_STATUS[tor]="OK"
     else
+        COMPONENT_STATUS[tor]="FAILED"
         echo "WARNING: Tor build failed for ${ABI}, continuing with other components..."
     fi
 
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo " [2/4] Building obfs4proxy [${ABI}]..."
+    echo " [2/5] Building obfs4proxy [${ABI}]..."
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if bash "${SCRIPT_DIR}/build-obfs4.sh" "${ABI}" "${NDK_PATH}" "${OUTPUT_DIR}"; then
         COMPONENT_STATUS[obfs4]="OK"
     else
+        COMPONENT_STATUS[obfs4]="FAILED"
         echo "WARNING: obfs4proxy build failed for ${ABI}, continuing with other components..."
     fi
 
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo " [3/4] Building Snowflake client + proxy [${ABI}]..."
+    echo " [3/5] Building Snowflake client + proxy [${ABI}]..."
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if bash "${SCRIPT_DIR}/build-snowflake.sh" "${ABI}" "${NDK_PATH}" "${OUTPUT_DIR}"; then
         COMPONENT_STATUS[snowflake]="OK"
     else
+        COMPONENT_STATUS[snowflake]="FAILED"
         echo "WARNING: Snowflake build failed for ${ABI}, continuing with other components..."
     fi
 
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo " [4/4] Building hev-socks5-tunnel [${ABI}]..."
+    echo " [4/5] Building hev-socks5-tunnel [${ABI}]..."
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if bash "${SCRIPT_DIR}/build-tun2socks.sh" "${ABI}" "${NDK_PATH}" "${OUTPUT_DIR}"; then
         COMPONENT_STATUS[tun2socks]="OK"
     else
+        COMPONENT_STATUS[tun2socks]="FAILED"
         echo "WARNING: hev-socks5-tunnel build failed for ${ABI}, continuing with other components..."
     fi
 
@@ -168,6 +167,7 @@ for ABI in "${SELECTED_ABIS[@]}"; do
     if bash "${SCRIPT_DIR}/build-webtunnel.sh" "${ABI}" "${NDK_PATH}" "${OUTPUT_DIR}"; then
         COMPONENT_STATUS[webtunnel]="OK"
     else
+        COMPONENT_STATUS[webtunnel]="FAILED"
         echo "WARNING: webtunnel-client build failed for ${ABI}, continuing with other components..."
     fi
 

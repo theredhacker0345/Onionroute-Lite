@@ -6,8 +6,9 @@ package org.onionroute.lite.ui.screens
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.widget.ImageView
-import android.widget.Toast
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -145,7 +146,11 @@ fun AppSelectionScreen(appState: OnionRouteAppState) {
                 onModeChange = { mode ->
                     routingMode = mode
                     manager.setMode(mode)
-                    applyRoutingChange(context)
+                    // No restart on a bare mode switch: switching
+                    // ALL -> SELECTED_ONLY before anything is selected
+                    // would hit TorVpnService's empty-selection refusal
+                    // and kill the VPN. The next app toggle (or VPN
+                    // start) applies the new mode.
                 }
             )
 
@@ -210,7 +215,7 @@ fun AppSelectionScreen(appState: OnionRouteAppState) {
                                 // reactive map. Both are safe on the main thread.
                                 manager.setAppTorRouted(app.packageName, newRouted)
                                 routedStates[app.packageName] = newRouted
-                                applyRoutingChange(context)
+                                scheduleRoutingChange(context)
                             }
                         )
                     }
@@ -233,7 +238,7 @@ fun AppSelectionScreen(appState: OnionRouteAppState) {
                             onToggle = { newRouted ->
                                 manager.setAppTorRouted(app.packageName, newRouted)
                                 routedStates[app.packageName] = newRouted
-                                applyRoutingChange(context)
+                                scheduleRoutingChange(context)
                             }
                         )
                     }
@@ -437,6 +442,9 @@ private fun AppIcon(drawable: Drawable) {
                 )
             }
         },
+        // update{}: LazyColumn recycles row views, so without it a reused
+        // ImageView keeps showing the previous app's icon.
+        update = { view -> view.setImageDrawable(drawable) },
         modifier = Modifier.size(36.dp)
     )
 }
@@ -453,7 +461,23 @@ private fun AppIcon(drawable: Drawable) {
  * notification stays, no permission re-prompt is needed since VPN consent
  * was already granted).
  */
-private fun applyRoutingChange(context: android.content.Context) {
+private val routingRestartHandler = Handler(Looper.getMainLooper())
+private var routingRestartRunnable: Runnable? = null
+
+/**
+ * Debounces [applyRoutingChangeNow]: rapid per-tap toggles coalesce into a
+ * single VPN restart 600ms after the last tap instead of a full TUN
+ * teardown/rebuild (and a Toast) per tap.
+ */
+private fun scheduleRoutingChange(context: android.content.Context) {
+    routingRestartRunnable?.let { routingRestartHandler.removeCallbacks(it) }
+    val appContext = context.applicationContext
+    val runnable = Runnable { applyRoutingChangeNow(appContext) }
+    routingRestartRunnable = runnable
+    routingRestartHandler.postDelayed(runnable, 600L)
+}
+
+private fun applyRoutingChangeNow(context: android.content.Context) {
     val prefs = context.getSharedPreferences(Constants.PREFS_NAME, android.content.Context.MODE_PRIVATE)
     if (!prefs.getBoolean(Constants.PREF_VPN_ENABLED, false)) {
         // VPN not active — rules will be picked up on next start.
@@ -467,9 +491,5 @@ private fun applyRoutingChange(context: android.content.Context) {
     } else {
         context.startService(intent)
     }
-    Toast.makeText(
-        context,
-        "Routing rules applied",
-        Toast.LENGTH_SHORT
-    ).show()
-}
+} // No Toast here: success/failure is reported by TorVpnService's
+// ACTIVE/FAILED broadcast (handled in MainActivity), not assumed here.

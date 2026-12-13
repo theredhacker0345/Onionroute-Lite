@@ -60,6 +60,26 @@ class TorVpnService : VpnService() {
     }
 
     /**
+     * The in-flight async forwarder teardown, if any. [restartVpn] must wait
+     * for this before establishing a new TUN: starting hev while the old
+     * tunnel is still stopping no-ops on upstream's `is_working` guard, and
+     * the queued stop then closes the old fd — leaving the new TUN up with
+     * no forwarder (a black hole reporting as active).
+     */
+    @Volatile
+    private var pendingTeardown: java.util.concurrent.Future<*>? = null
+
+    /** True while a deferred post-teardown [startVpn] is queued (coalesces
+     *  rapid repeat ACTION_RESTART_VPN intents into one restart). */
+    @Volatile
+    private var restartPending = false
+
+    @Volatile
+    private var destroyed = false
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
      * Set once VPN mode has failed because libtun2socks.so could not be loaded.
      *
      * Without this, always-on VPN turns the failure into a foreground-service
@@ -150,7 +170,11 @@ class TorVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         stopVpn()
+        // Queued teardown still drains after shutdown(); prevents leaking
+        // one daemon thread per service instance.
+        shutdownExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -177,7 +201,6 @@ class TorVpnService : VpnService() {
         broadcastVpnStatus("REVOKED")
 
         val revokeIntent = Intent(Constants.ACTION_STATUS_UPDATE).apply {
-            putExtra(Constants.EXTRA_VPN_STATUS, "REVOKED")
             putExtra(Constants.EXTRA_VPN_STATUS, "REVOKED")
             setPackage(packageName)
         }
@@ -291,12 +314,25 @@ class TorVpnService : VpnService() {
                         failAndStop("No apps selected — choose apps in App Routing first")
                         return
                     }
+                    var validSelected = 0
                     for (selectedPkg in selectedApps) {
                         try {
                             builder.addAllowedApplication(selectedPkg)
+                            validSelected++
                         } catch (e: Exception) {
                             Log.w(tag, "Cannot allow unknown package: $selectedPkg", e)
                         }
+                    }
+                    if (validSelected == 0) {
+                        // Every stored selection is stale (uninstalled). An
+                        // allowed-list with zero entries means ALL apps are
+                        // routed — including this app (hev→SOCKS loop) — the
+                        // exact opposite of SELECTED_ONLY. Refuse like the
+                        // empty-selection case above.
+                        Log.w(tag, "SELECTED_ONLY mode with no valid apps selected — refusing to start VPN")
+                        tunnelUnavailable = true
+                        failAndStop("No valid apps selected — choose apps in App Routing first")
+                        return
                     }
                 }
             }
@@ -450,7 +486,7 @@ class TorVpnService : VpnService() {
         if (Tun2SocksNative.isAvailable) {
             val fdToClose = vpnInterface
             vpnInterface = null
-            shutdownExecutor.execute {
+            pendingTeardown = shutdownExecutor.submit {
                 try {
                     Tun2SocksNative.TProxyStopService()
                 } catch (e: Exception) {
@@ -467,6 +503,7 @@ class TorVpnService : VpnService() {
                 }
             }
         } else {
+            pendingTeardown = null
             try {
                 vpnInterface?.close()
             } catch (e: Exception) {
@@ -517,6 +554,12 @@ class TorVpnService : VpnService() {
         // An explicit user action is the signal that whatever blocked us may have
         // been fixed (consent granted, apps selected), so allow another attempt.
         tunnelUnavailable = false
+        if (restartPending) {
+            // A post-teardown start is already queued; it reads the latest
+            // routing prefs when it runs, so a repeat intent needs no work.
+            Log.d(tag, "restartVpn: restart already pending — coalescing")
+            return
+        }
         if (!isRunning) {
             Log.d(tag, "restartVpn: VPN not running — starting fresh")
             startVpn()
@@ -524,7 +567,34 @@ class TorVpnService : VpnService() {
         }
         Log.i(tag, "Restarting VPN to apply updated routing rules…")
         teardownTunnel()
-        startVpn()
+        // teardownTunnel() stops hev ASYNCHRONOUSLY (pthread_join must not
+        // block main). Starting immediately raced that stop: hev no-ops a
+        // start while `is_working`, then the queued stop closed the old fd,
+        // leaving the new TUN established with no forwarder. Wait for the
+        // teardown on the shutdown thread (it is ahead of us in that single-
+        // thread queue, so the wait cannot deadlock), then start on main.
+        val teardown = pendingTeardown
+        if (teardown == null) {
+            startVpn()
+            return
+        }
+        restartPending = true
+        try {
+            shutdownExecutor.execute {
+                try {
+                    teardown.get()
+                } catch (e: Exception) {
+                    Log.w(tag, "Teardown wait interrupted — starting VPN anyway", e)
+                }
+                mainHandler.post {
+                    restartPending = false
+                    if (!destroyed) startVpn()
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            restartPending = false
+            Log.w(tag, "Shutdown executor rejected restart", e)
+        }
     }
 
     // ── tun2socks ─────────────────────────────────────────────────
@@ -544,8 +614,8 @@ class TorVpnService : VpnService() {
      * That is indistinguishable from Tor being down, so the caller now tears
      * the tunnel down instead of claiming success.
      *
-     * @throws IllegalStateException if the forwarder could not be started; the
-     *   caller is responsible for tearing down the TUN.
+     * Never throws: load/link/start failures are caught and reported as
+     *   `false`, and the caller tears the TUN down.
      */
     private fun startTun2Socks(): Boolean {
         val fd = vpnInterface?.fd ?: run {
@@ -585,20 +655,6 @@ class TorVpnService : VpnService() {
     }
 
     /**
-     * Builds the hev-socks5-tunnel YAML configuration.
-     *
-     * Only `socks5`, `mapdns` and `misc` are emitted, and that is deliberate.
-     * `tunnel_init()` returns as soon as it sees a non-negative fd — before it
-     * would read any `tunnel:` key — because the interface already exists and
-     * is owned by [VpnService]. Emitting `tunnel.mtu`, `tunnel.ipv4` or
-     * `tunnel.name` here would be dead configuration at best; setting them would
-     * imply hev is managing the interface, which would double-configure it.
-     *
-     * Value formats are not free-form: hev parses `address`, `network` and
-     * `netmask` with inet_pton (dotted-quad) and `port`/`cache-size` with
-     * strtoul (decimal) — see hev_config_parse_mapdns(), hev-config.c:296-306.
-     */
-    /**
      * Broadcasts a VPN lifecycle state so the UI can reflect it.
      *
      * The VPN's state previously reached the UI only optimistically:
@@ -624,6 +680,20 @@ class TorVpnService : VpnService() {
         }
     }
 
+    /**
+     * Builds the hev-socks5-tunnel YAML configuration.
+     *
+     * Only `socks5`, `mapdns` and `misc` are emitted, and that is deliberate.
+     * `tunnel_init()` returns as soon as it sees a non-negative fd — before it
+     * would read any `tunnel:` key — because the interface already exists and
+     * is owned by [VpnService]. Emitting `tunnel.mtu`, `tunnel.ipv4` or
+     * `tunnel.name` here would be dead configuration at best; setting them would
+     * imply hev is managing the interface, which would double-configure it.
+     *
+     * Value formats are not free-form: hev parses `address`, `network` and
+     * `netmask` with inet_pton (dotted-quad) and `port`/`cache-size` with
+     * strtoul (decimal) — see hev_config_parse_mapdns(), hev-config.c:296-306.
+     */
     private fun buildTun2SocksConfig(): String = buildString {
         appendLine("# Generated by OnionRoute Lite. Rewritten on every VPN start.")
         appendLine("# Do not edit: this file is owned by TorVpnService.")

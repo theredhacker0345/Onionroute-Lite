@@ -35,7 +35,7 @@ class TorControlConnection(private val context: Context) {
     private var controlSocket: Socket? = null
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
-    private var isConnected = false
+    @Volatile private var isConnected = false
     private var listenerThread: Thread? = null
 
     private var onBandwidthUpdate: ((down: Long, up: Long) -> Unit)? = null
@@ -72,6 +72,14 @@ class TorControlConnection(private val context: Context) {
      * exactly when mis-attribution is hardest to diagnose.
      */
     private val pendingOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /**
+     * Bare `250 OK` terminators owed by requests that timed out and were
+     * removed. Their late terminator must be dropped, not attributed to the
+     * next requester (FIFO attribution would otherwise hand it to whoever
+     * enqueued next and release them with a bogus value).
+     */
+    private val unclaimedTerminators = java.util.concurrent.atomic.AtomicInteger(0)
 
     private companion object {
         /**
@@ -198,6 +206,7 @@ class TorControlConnection(private val context: Context) {
 
             Log.i(tag, "Authenticated to Tor control port")
             isConnected = true
+            unclaimedTerminators.set(0)
             true
 
         } catch (e: Exception) {
@@ -337,7 +346,7 @@ class TorControlConnection(private val context: Context) {
             // progress can never arrive. Fail loudly instead of waiting out a
             // 120s timeout that can no longer be satisfied.
             Log.e(tag, "SETEVENTS rejected: $setEventsReply — no events subscribed")
-        } else if (setEventsReply != null) {
+        } else {
             Log.i(tag, "Subscribed to BW, CIRC, STATUS_CLIENT events")
         }
 
@@ -373,6 +382,11 @@ class TorControlConnection(private val context: Context) {
             if (!latch.await(10, TimeUnit.SECONDS)) {
                 Log.w(tag, "GETINFO timeout for $keyword")
                 pendingResponses.remove(keyword)
+                pendingOrder.remove(keyword)
+                responseValues.remove(keyword)
+                // Tor will still send this reply's terminator; claim it so
+                // it cannot be attributed to the next requester.
+                unclaimedTerminators.incrementAndGet()
                 return null
             }
 
@@ -406,6 +420,9 @@ class TorControlConnection(private val context: Context) {
 
             if (!latch.await(5, TimeUnit.SECONDS)) {
                 pendingResponses.remove(key)
+                pendingOrder.remove(key)
+                responseValues.remove(key)
+                unclaimedTerminators.incrementAndGet()
                 return false
             }
 
@@ -447,6 +464,9 @@ class TorControlConnection(private val context: Context) {
 
             if (!latch.await(5, TimeUnit.SECONDS)) {
                 pendingResponses.remove(key)
+                pendingOrder.remove(key)
+                responseValues.remove(key)
+                unclaimedTerminators.incrementAndGet()
                 return false
             }
 
@@ -581,12 +601,12 @@ class TorControlConnection(private val context: Context) {
                                 }
                             }
                             responseValues[keyword] = data.toString()
-                            pendingResponses.remove(keyword)?.countDown()
-                            // Must also leave the FIFO queue. Only
-                            // completeOldestPending() polls pendingOrder, and
-                            // it is driven solely by UNKEYED replies, so a
-                            // keyed reply used to leave its key behind forever
-                            pendingOrder.remove(keyword)
+                            // Do NOT release the waiter here: the trailing
+                            // bare "250 OK" is the reply terminator. Releasing
+                            // on the keyed line freed requestLock while the
+                            // terminator was still in flight, so it could be
+                            // attributed to the NEXT requester. The waiter is
+                            // released by the "250 " branch below.
                         }
                     }
 
@@ -598,14 +618,8 @@ class TorControlConnection(private val context: Context) {
                             val keyword = line.substring(4, eqIdx)
                             val value = line.substring(eqIdx + 1)
                             responseValues[keyword] = value
-                            pendingResponses.remove(keyword)?.countDown()
-                            // See the note in the 250+ branch: keyed replies
-                            // must dequeue their key too, or pendingOrder grows
-                            // by one entry per request for the life of the
-                            // connection (~2.6 MB/day at the circuit-polling
-                            // rate) and every bare "250 OK" walks a longer and
-                            // longer stale prefix.
-                            pendingOrder.remove(keyword)
+                            // As in the 250+ branch: payload recorded, waiter
+                            // released only by the terminating "250 OK".
                         }
                     }
                     line.startsWith("250 ") -> {
@@ -613,7 +627,14 @@ class TorControlConnection(private val context: Context) {
                         // carries no keyword, so it must be attributed to the
                         // OLDEST waiter — the control port is FIFO.
                         // See pendingOrder for why hash order was wrong here.
-                        completeOldestPending(line, onlyIfAbsent = true)
+                        // A terminator owed to a timed-out request is dropped
+                        // instead of being handed to the next requester.
+                        if (unclaimedTerminators.get() > 0) {
+                            unclaimedTerminators.decrementAndGet()
+                            Log.d(tag, "Dropped late 250 OK for a timed-out request")
+                        } else {
+                            completeOldestPending(line, onlyIfAbsent = true)
+                        }
                     }
                     line.startsWith("5") -> {
                         // Error response — attribute to the same oldest waiter

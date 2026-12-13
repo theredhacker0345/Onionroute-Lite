@@ -35,10 +35,10 @@ First public release. Initial F-Droid submission.
 - Bundled fonts (Syne, JetBrains Mono, DM Sans) under OFL 1.1
 - Battery optimization: minimal RAM and CPU usage
 - Optimized for low-end Android devices (Samsung Galaxy Grand Prime Plus, Android 6.0.1, armeabi-v7a)
-- All 4 ABIs supported: armeabi-v7a, arm64-v8a, x86, x86_64
+- ARM-only release APKs: armeabi-v7a + arm64-v8a (x86/x86_64 emulator-only, debug builds only)
 
 ### Security
-- Tor 0.4.9.9 with OpenSSL 1.1.1w
+- Tor 0.4.9.8 with OpenSSL 3.0.15 (updated from EOL 1.1.1w)
 - Cookie-based Tor control port authentication
 - DNS leak prevention via Tor DNSPort
 - Kill switch enforced through VPN TUN interface
@@ -62,7 +62,7 @@ First public release. Initial F-Droid submission.
 - Reproducible build configuration
 - Native binaries built from source during build process (Tor, obfs4proxy, snowflake, snowflake-proxy, tun2socks)
 - Fastlane metadata for F-Droid listing (title, short/full description, changelogs, screenshots directory)
-- Third-party license documentation (OFL 1.1 for fonts, BSD-3-Clause for libevent, GPL-3.0 for Tor)
-- `metadata/org.onionroute.lite.yml` with all 4 ABIs, 20 scanignore entries, reproducibility notes
+- Third-party license documentation (OFL 1.1 for fonts, BSD-3-Clause for Tor/libevent/obfs4/Snowflake/WebTunnel, MIT for hev-socks5-tunnel)
+- `metadata/org.onionroute.lite.yml` with ARM ABIs, scanignore entries for all built native libs, reproducibility notes
 - NonFreeNet AntiFeature declared (Tor directory authorities use the public internet)
 - FOSS-only STUN servers (stun.antisip.com, stun.bluesip.net, stun.sipnet.cz) — no Google STUN by default

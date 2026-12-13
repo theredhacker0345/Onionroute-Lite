@@ -16,6 +16,15 @@
   <img src="https://img.shields.io/badge/RAM-1.5GB%20target-lightgrey.svg" alt="1.5GB RAM target">
 </p>
 
+<p align="center">
+  <a href="#features">Features</a> &middot;
+  <a href="#onionroute-lite-vs-orbot">vs Orbot</a> &middot;
+  <a href="#building-from-source">Build</a> &middot;
+  <a href="#f-droid-compliance">F-Droid</a> &middot;
+  <a href="ATTRIBUTIONS.md">Attributions</a> &middot;
+  <a href="#license">License</a>
+</p>
+
 ---
 
 ## Features
@@ -48,6 +57,29 @@
 - Not a root app (uses Android's VpnService API)
 - Not a hidden service host
 - Not affiliated with the Tor Project or Orbot
+
+---
+
+## OnionRoute Lite vs Orbot
+
+Orbot (by the Guardian Project) is the long-established, full-featured Tor
+client for Android. OnionRoute Lite is deliberately narrower: a minimal
+client for low-end hardware. At a glance:
+
+| | OnionRoute Lite | Orbot |
+|---|---|---|
+| **Goal** | Smallest usable Tor client for 1.5 GB-RAM phones | Full-featured Tor client for mainstream devices |
+| **License** | GPL-3.0-or-later | BSD-3-Clause |
+| **Resource target** | Android 6.0+, ~30-50 MB app RAM, <40 MB APK | Broader feature set, larger footprint |
+| **VPN / proxy** | VPN mode, SOCKS5 :9050, HTTP :8118 | VPN mode + proxy modes |
+| **Bridges** | Built-in obfs4/WebTunnel/Snowflake, custom import via QR/paste; no runtime bridge-list fetch (works fully offline) | Built-in + BridgeDB-fetched bridges |
+| **Per-app routing** | Choose exactly which apps use Tor (live, no restart of the connection flow) | VPN routing for all apps |
+| **Transparency** | Circuit viewer, exit-country selector, bandwidth + connection-health graphs | Connection info and settings |
+| **Extras** | Camouflage launcher icons, Kindness Mode (donate Snowflake proxy), kill switch | Hidden-service client configuration, extensive torrc/pluggable-transport settings |
+| **Tracking** | None — no analytics, no accounts, no runtime downloads | None |
+
+If you need maximum configurability, use Orbot. If you need a small,
+offline-capable Tor client that runs well on old hardware, use this.
 
 ---
 

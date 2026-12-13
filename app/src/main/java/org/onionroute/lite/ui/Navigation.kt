@@ -164,7 +164,6 @@ class OnionRouteAppState {
     var onKindnessToggle by mutableStateOf<((Boolean) -> Unit)?>(null)
     var onAutoStartToggle by mutableStateOf<((Boolean) -> Unit)?>(null)
     var onConnectToggle by mutableStateOf<(() -> Unit)?>(null)
-    var onImportBridges by mutableStateOf<((List<String>) -> Unit)?>(null)
     var onRefreshCircuits by mutableStateOf<(() -> Unit)?>(null)
     var onExitCountryChange by mutableStateOf<((String) -> Unit)?>(null)
     var onKindnessCapacityChange by mutableStateOf<((Int) -> Unit)?>(null)
@@ -375,14 +374,6 @@ class OnionRouteAppState {
         speedDataPoints = current
     }
 
-    fun toggleConnection() {
-        connectionState = when (connectionState) {
-            is ConnectionState.Disconnected -> ConnectionState.Connecting()
-            is ConnectionState.Connecting -> ConnectionState.Disconnected
-            is ConnectionState.Connected -> ConnectionState.Disconnected
-            is ConnectionState.Error -> ConnectionState.Connecting()
-        }
-    }
 }
 
 @Composable

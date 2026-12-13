@@ -48,15 +48,17 @@ class BandwidthTracker(
      */
     fun start(
         connection: TorControlConnection,
-        onBootstrap: (progress: Int, tag: String) -> Unit = { _, _ -> }
+        onBootstrap: (progress: Int, tag: String) -> Unit = { _, _ -> },
+        onCircuit: (line: String) -> Unit = {}
     ) {
         controlConnection = connection
 
-        // Subscribe to async bandwidth + bootstrap events — no GETINFO polling needed
+        // Subscribe to async bandwidth + bootstrap + circuit events — no GETINFO polling needed
         connection.subscribeEvents(
             onBandwidth = { down, up ->
                 handleBandwidthEvent(down, up)
             },
+            onCircuit = onCircuit,
             onBootstrap = onBootstrap
         )
 

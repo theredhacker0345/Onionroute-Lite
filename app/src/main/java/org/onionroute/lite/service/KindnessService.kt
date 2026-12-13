@@ -20,6 +20,10 @@ import org.onionroute.lite.MainActivity
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -87,12 +91,50 @@ class KindnessService : Service() {
     private val proxyLifecycleLock = Any()
 
     /**
+     * Single-thread executor that owns all proxy start/stop work.
+     *
+     * ProcessBuilder.start() and the bounded monitor/stdout joins in
+     * stopProxyInternal() used to run on the main thread (onStartCommand /
+     * onDestroy), freezing the UI for up to a second on every stop/restart.
+     * Routing them here serializes start/stop/restart against each other and
+     * keeps the main thread free. Created lazily by [lifecycleExecutor];
+     * onDestroy enqueues a stop and then shuts it down, which lets the queued
+     * stop drain on this thread without blocking main.
+     */
+    private val executorLock = Any()
+
+    @Volatile
+    private var lifecycleExecutorRef: ExecutorService? = null
+
+    /**
+     * Bumped by every stop (under [proxyLifecycleLock]). The monitor thread
+     * captures the generation of the process it was started for and re-checks
+     * it after its backoff sleep (and again inside the enqueued restart task,
+     * under the lock): a mismatch means a stop superseded that monitor, so its
+     * automatic restart must be dropped instead of orphaning a new proxy that
+     * the in-flight stop will never destroy.
+     */
+    private val lifecycleGeneration = AtomicInteger(0)
+
+    /**
+     * Sequence of onStartCommand intents, bumped on the main thread for every
+     * intent and captured by the enqueued stop tasks. stopProxy() compares its
+     * captured sequence against the latest before clearing the enabled pref
+     * and calling stopSelf(): without this, a STOP task that sat in the
+     * executor queue while a newer START intent arrived would destroy the
+     * service (and clear the pref the START just set) from underneath that
+     * START, even though the START is the user's latest word.
+     */
+    private val lifecycleIntentSeq = AtomicInteger(0)
+
+    /**
      * The running proxy, or null.
      *
-     * @Volatile because it is written on the main thread (onStartCommand,
-     * onDestroy) and read on the monitor and stdout threads. Without it the
-     * monitor thread could observe a stale non-null value and act on a process
-     * that had already been destroyed, or miss the exit it was waiting on.
+     * @Volatile because it is written on the lifecycle executor thread (and
+     * cleared by the monitor thread on natural exit) and read on the main,
+     * monitor and stdout threads. Without it those threads could observe a
+     * stale non-null value and act on a process that had already been
+     * destroyed, or miss the exit they were waiting on.
      */
     @Volatile
     private var proxyProcess: Process? = null
@@ -150,26 +192,33 @@ class KindnessService : Service() {
             )
         }
 
+        // All process lifecycle work (ProcessBuilder.start(), destroy + joins)
+        // runs on the lifecycle executor, never on this main-thread callback.
+        // startForeground() above stays on main, as it must.
+        val intentSeq = lifecycleIntentSeq.incrementAndGet()
         when (intent?.action) {
             Constants.ACTION_START_KINDNESS -> {
                 consecutiveFailures.set(0)
-                startProxy()
+                enqueueStartProxy()
             }
-            Constants.ACTION_STOP_KINDNESS -> stopProxy()
+            Constants.ACTION_STOP_KINDNESS -> enqueueStopProxy(intentSeq)
             Constants.ACTION_RESTART_KINDNESS_PROXY -> {
                 // Apply a changed donation level (-capacity) without touching
                 // the enabled state or notification flow: only meaningful if
-                // the proxy is currently running.
-                if (proxyProcess != null) {
-                    Log.i(tag, "Restarting proxy to apply new donation level")
-                    stopProxyInternal()
-                    startProxy()
+                // the proxy is currently running. The running check is inside
+                // the enqueued task so it observes the serialized state.
+                enqueueLifecycle("Restart Snowflake proxy") {
+                    if (proxyProcess != null) {
+                        Log.i(tag, "Restarting proxy to apply new donation level")
+                        stopProxyInternal()
+                        startProxy()
+                    }
                 }
             }
-            null -> handleStickyRestart()
+            null -> enqueueLifecycle("Handle sticky restart") { handleStickyRestart(intentSeq) }
             else -> {
                 consecutiveFailures.set(0)
-                startProxy()
+                enqueueStartProxy()
             }
         }
 
@@ -190,7 +239,7 @@ class KindnessService : Service() {
      * Honour the persisted intent instead: resume only if Kindness Mode was
      * actually enabled, otherwise tear the foreground promotion down and stop.
      */
-    private fun handleStickyRestart() {
+    private fun handleStickyRestart(intentSeq: Int) {
         val prefs = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
         val kindnessEnabled = prefs.getBoolean(Constants.PREF_KINDNESS_ENABLED, false)
         if (kindnessEnabled) {
@@ -200,6 +249,11 @@ class KindnessService : Service() {
         } else {
             Log.i(tag, "Sticky restart \u2014 Kindness Mode was not enabled; stopping")
             stopProxyInternal()
+            // A newer intent arrived while this task was queued: it owns the
+            // foreground/stopSelf decision now, so don't tear down under it.
+            if (lifecycleIntentSeq.get() != intentSeq) {
+                return
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
@@ -213,11 +267,63 @@ class KindnessService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        stopProxyInternal()
+        // Enqueue the stop on the lifecycle executor (it runs promptly: first
+        // in queue, or right after any already-queued start), then shut the
+        // executor down. shutdown() lets already-queued work drain on the
+        // executor thread; we deliberately do not awaitTermination() here, as
+        // that would block the main thread on the very joins this removes.
+        // Bump the generation first so a monitor restart already queued ahead
+        // of the stop drops itself instead of briefly starting a proxy during
+        // teardown (stopProxyInternal bumps it again when it runs).
+        lifecycleGeneration.incrementAndGet()
+        enqueueLifecycle("Stop Snowflake proxy on destroy") { stopProxyInternal() }
+        lifecycleExecutorRef?.shutdown()
         super.onDestroy()
     }
 
     // ── Proxy Control ─────────────────────────────────────────────
+
+    /** Lazily creates (or reuses) the single-thread lifecycle executor. A
+     *  shut-down executor is replaced, so a start arriving after onDestroy's
+     *  shutdown on a reused service instance still runs. */
+    private fun lifecycleExecutor(): ExecutorService {
+        lifecycleExecutorRef?.let { if (!it.isShutdown) return it }
+        synchronized(executorLock) {
+            val existing = lifecycleExecutorRef
+            if (existing != null && !existing.isShutdown) return existing
+            val created = Executors.newSingleThreadExecutor(object : ThreadFactory {
+                override fun newThread(r: Runnable): Thread =
+                    Thread(r, "KindnessProxyLifecycle").apply { isDaemon = true }
+            })
+            lifecycleExecutorRef = created
+            return created
+        }
+    }
+
+    /** Queues [task] on the lifecycle executor. A rejection (shutdown racing
+     *  onDestroy) drops the task: during teardown a dropped restart/stop is
+     *  the safe outcome, and an already-queued stop still drains. */
+    private fun enqueueLifecycle(taskName: String, task: () -> Unit) {
+        try {
+            lifecycleExecutor().execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    Log.e(tag, "$taskName failed", e)
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            Log.w(tag, "$taskName dropped: lifecycle executor shut down")
+        }
+    }
+
+    private fun enqueueStartProxy() {
+        enqueueLifecycle("Start Snowflake proxy") { startProxy() }
+    }
+
+    private fun enqueueStopProxy(intentSeq: Int) {
+        enqueueLifecycle("Stop Snowflake proxy") { stopProxy(intentSeq) }
+    }
 
     /**
      * Starts the Snowflake proxy binary as a background process.
@@ -252,6 +358,26 @@ class KindnessService : Service() {
             return
         }
 
+        // Join any stale stdout reader from a previous process (bounded)
+        // before replacing the process: its last lines must be parsed into
+        // the counters before the persist/restore below re-reads them, and a
+        // lingering reader for the old process must not outlive the restart.
+        // Skipped when called from that very thread. The stdout thread never
+        // takes proxyLifecycleLock, so joining under it cannot deadlock.
+        val staleStdout = stdoutThread
+        if (staleStdout != null && staleStdout !== Thread.currentThread() && staleStdout.isAlive) {
+            try {
+                staleStdout.join(STDOUT_JOIN_TIMEOUT_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                Log.w(tag, "Error joining stale snowflake stdout reader", e)
+            }
+        }
+        if (stdoutThread === staleStdout) {
+            stdoutThread = null
+        }
+
         Log.i(tag, "Starting Snowflake proxy\u2026")
 
         try {
@@ -269,7 +395,10 @@ class KindnessService : Service() {
             //   -stun URL       — comma-separated STUN servers (NOT -ice)
             //   -relay URL      — WebSocket relay URL (defaults to wss://snowflake.torproject.net/)
             //   -capacity N     — max concurrent clients (0/omitted = unlimited)
-            //   -unsafe-logging — show IP addresses in logs for stats parsing
+            //   -unsafe-logging — deliberately NOT passed: it makes the proxy
+            //     print peer IP addresses, and those lines must never reach
+            //     logcat. Stats parsing needs only the connected/disconnected
+            //     and "data relayed" counters, which are logged either way.
             //
             // DO NOT USE: -front (removed in v2), -ice (renamed to -stun),
             //   -log info (takes filename not level)
@@ -290,7 +419,6 @@ class KindnessService : Service() {
                 args.add("-capacity")
                 args.add(capacity.toString())
             }
-            args.add("-unsafe-logging")
 
             val processBuilder = ProcessBuilder(args)
 
@@ -298,7 +426,12 @@ class KindnessService : Service() {
             processBuilder.environment()["HOME"] = appDataDir
             processBuilder.redirectErrorStream(true)
 
-            proxyProcess = processBuilder.start()
+            // Capture the exact instance started here. The stdout and monitor
+            // threads receive this value as a parameter and never read the
+            // mutable proxyProcess field at run time, so they cannot end up
+            // waiting on (or parsing lines from) a replacement process.
+            val process = processBuilder.start()
+            proxyProcess = process
 
             // Capture last error line for better error notifications.
             // The stdout reader (startStdoutReader) parses stats; we also
@@ -324,14 +457,14 @@ class KindnessService : Service() {
         dataDonated.set(prefs.getLong(Constants.PREF_KINDNESS_DATA_DONATED, 0L))
             peopleHelpedTotal.set(prefs.getLong(Constants.PREF_KINDNESS_PEOPLE_HELPED_TOTAL, 0L))
 
-            startStdoutReader()
-            startProcessMonitor()
+            startStdoutReader(process)
+            startProcessMonitor(process)
 
             updateNotification("Helping censored users \u2014 Snowflake proxy active")
             broadcastKindnessStatus(true)
             broadcastKindnessStats()
 
-            Log.i(tag, "Snowflake proxy started (PID: ${getPid()})")
+            Log.i(tag, "Snowflake proxy started (PID: ${getPid(process)})")
 
         } catch (e: Exception) {
             Log.e(tag, "Failed to start Snowflake proxy", e)
@@ -344,12 +477,22 @@ class KindnessService : Service() {
     /**
      * Stops the Snowflake proxy and removes the foreground notification.
      */
-    private fun stopProxy() {
+    private fun stopProxy(intentSeq: Int) {
         // Persist final stats before stopping
         persistStats()
         stopProxyInternal()
         updateNotification("Snowflake proxy stopped")
         broadcastKindnessStatus(false)
+
+        // A newer intent (e.g. START) was enqueued behind this stop while it
+        // ran: that intent is the user's latest word and its task is queued
+        // next, so skip clearing the enabled pref and stopSelf() here. The
+        // newer task sets the state it needs; destroying the service now
+        // would take its start down with it.
+        if (lifecycleIntentSeq.get() != intentSeq) {
+            Log.d(tag, "Stop superseded by a newer intent — leaving enabled state to it")
+            return
+        }
 
         // Persist disabled state and clear session
         val prefs = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
@@ -363,77 +506,97 @@ class KindnessService : Service() {
     }
 
     private fun stopProxyInternal() {
-        // Take the lifecycle lock so this cannot interleave with a startProxy()
-        // that a monitor-thread restart is already inside. See the note on
-        // proxyLifecycleLock for the orphaned-process failure this prevents.
-        //
-        // Also join the monitor thread before returning, so a caller that is
-        // about to start a replacement (ACTION_RESTART_KINDNESS_PROXY) cannot
-        // have the old monitor wake up afterwards and start a SECOND proxy on
-        // top of it.
-        val orphanedMonitor = synchronized(proxyLifecycleLock) {
-            val m = monitorThread
+        // Hold the lifecycle lock across destroy + joins, not just to snapshot
+        // the fields. Releasing it after the snapshot let a monitor thread
+        // that had just woken from its backoff sleep start a NEW proxy while
+        // this stop was destroying the old one: the stop returned, the restart
+        // assigned a fresh Process, and nothing would ever destroy it. Holding
+        // the lock means a concurrent start either completed before this stop
+        // (and is destroyed below) or waits — and, once it acquires the lock,
+        // sees the bumped generation / cleared state and declines. The bumped
+        // generation is the second line of defence for a monitor already past
+        // its sleep: its enqueued restart re-checks the generation under this
+        // lock. Joins happen on the lifecycle executor thread now, so holding
+        // the lock across them no longer freezes the main thread. A monitor
+        // blocked on this lock is bounded by MONITOR_JOIN_TIMEOUT_MS, after
+        // which the generation check still stops it from restarting.
+        synchronized(proxyLifecycleLock) {
+            lifecycleGeneration.incrementAndGet()
+
+            val orphanedMonitor = monitorThread
             monitorThread = null
-            m
-        }
-        val orphanedStdout = synchronized(proxyLifecycleLock) {
-            val s = stdoutThread
+            val orphanedStdout = stdoutThread
             stdoutThread = null
-            s
-        }
-        val orphanedProcess = synchronized(proxyLifecycleLock) {
-            val p = proxyProcess
+            val orphanedProcess = proxyProcess
             proxyProcess = null
-            p
-        }
 
-        // PER-STEP try/catch. These were one block, so an exception from the
-        // first interrupt skipped process destruction entirely — leaving the
-        // proxy running and unreachable. Each cleanup step is independent, and
-        // destroying the process is the one that must never be skipped.
-        // Destroy BEFORE joining. The monitor is parked in Process.waitFor(),
-        // which returns only when the process actually exits, so joining first
-        // always burned the full timeout on a healthy proxy — on the main thread,
-        // since stopProxyInternal is reached from onStartCommand/onDestroy. That
-        // was a guaranteed visible freeze on every stop, on every donation-level
-        // restart, and on service teardown.
-        try {
-            orphanedProcess?.destroy()
-        } catch (e: Exception) {
-            Log.e(tag, "Error destroying snowflake proxy", e)
-        }
-
-        try {
-            orphanedStdout?.interrupt()
-        } catch (e: Exception) {
-            Log.w(tag, "Error interrupting snowflake stdout reader", e)
-        }
-
-        try {
-            orphanedMonitor?.interrupt()
-        } catch (e: Exception) {
-            Log.w(tag, "Error interrupting snowflake monitor", e)
-        }
-
-        // Bounded join: the monitor is parked in Process.waitFor() or in the
-        // restart backoff, and interrupt only breaks the sleep. Give it a
-        // moment to notice so it cannot fire a restart after we return.
-        try {
-            orphanedMonitor?.join(MONITOR_JOIN_TIMEOUT_MS)
-            if (orphanedMonitor?.isAlive == true) {
-                Log.w(tag, "Snowflake monitor still alive after " +
-                    "${MONITOR_JOIN_TIMEOUT_MS}ms — not starting a replacement")
+            // PER-STEP try/catch. These were one block, so an exception from the
+            // first interrupt skipped process destruction entirely — leaving the
+            // proxy running and unreachable. Each cleanup step is independent, and
+            // destroying the process is the one that must never be skipped.
+            // Destroy BEFORE joining. The monitor is parked in Process.waitFor(),
+            // which returns only when the process actually exits, so joining first
+            // always burned the full timeout on a healthy proxy.
+            try {
+                orphanedProcess?.destroy()
+            } catch (e: Exception) {
+                Log.e(tag, "Error destroying snowflake proxy", e)
             }
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } catch (e: Exception) {
-            Log.w(tag, "Error joining snowflake monitor", e)
+
+            try {
+                orphanedStdout?.interrupt()
+            } catch (e: Exception) {
+                Log.w(tag, "Error interrupting snowflake stdout reader", e)
+            }
+
+            try {
+                orphanedMonitor?.interrupt()
+            } catch (e: Exception) {
+                Log.w(tag, "Error interrupting snowflake monitor", e)
+            }
+
+            // Bounded joins: the monitor is parked in Process.waitFor() or in
+            // the restart backoff, and interrupt only breaks the sleep. Give
+            // both threads a moment to notice so neither can act after we
+            // return — in particular the stdout thread is joined here so a
+            // restart (ACTION_RESTART_KINDNESS_PROXY) cannot replace the
+            // process while the old reader is still parsing its last lines.
+            // Self-joins are skipped: stop is never called from those threads
+            // in the current call graph, but a self-join would burn the full
+            // timeout for no benefit.
+            try {
+                if (orphanedMonitor != null && orphanedMonitor !== Thread.currentThread()) {
+                    orphanedMonitor.join(MONITOR_JOIN_TIMEOUT_MS)
+                    if (orphanedMonitor.isAlive) {
+                        Log.w(tag, "Snowflake monitor still alive after " +
+                            "${MONITOR_JOIN_TIMEOUT_MS}ms — generation guard prevents a restart")
+                    }
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                Log.w(tag, "Error joining snowflake monitor", e)
+            }
+
+            try {
+                if (orphanedStdout != null && orphanedStdout !== Thread.currentThread()) {
+                    orphanedStdout.join(STDOUT_JOIN_TIMEOUT_MS)
+                    if (orphanedStdout.isAlive) {
+                        Log.w(tag, "Snowflake stdout reader still alive after " +
+                            "${STDOUT_JOIN_TIMEOUT_MS}ms — continuing with stop")
+                    }
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                Log.w(tag, "Error joining snowflake stdout reader", e)
+            }
+
+            Log.i(tag, "Snowflake proxy stopped")
+
+            // Reset active connection count since proxy is stopped
+            peopleHelpedNow.set(0)
         }
-
-        Log.i(tag, "Snowflake proxy stopped")
-
-        // Reset active connection count since proxy is stopped
-        peopleHelpedNow.set(0)
     }
 
     // ── Binary Installation ───────────────────────────────────────
@@ -478,10 +641,12 @@ class KindnessService : Service() {
      * - Total number of clients helped
      * - Total data donated (bytes relayed)
      */
-    private fun startStdoutReader() {
-        stdoutThread = Thread({
+    private fun startStdoutReader(process: Process) {
+        // [process] is captured as a parameter: this thread must keep reading
+        // the stream it was started for, never whatever proxyProcess happens
+        // to point at when the thread is scheduled.
+        val thread = Thread({
             try {
-                val process = proxyProcess ?: return@Thread
                 val reader = BufferedReader(InputStreamReader(process.inputStream), 4096)
                 var line: String?
 
@@ -494,8 +659,9 @@ class KindnessService : Service() {
                 Log.d(tag, "Stdout reader ended: ${e.message}")
             }
         }, "SnowflakeProxyStdout")
-        stdoutThread?.isDaemon = true
-        stdoutThread?.start()
+        thread.isDaemon = true
+        stdoutThread = thread
+        thread.start()
     }
 
     /**
@@ -513,8 +679,8 @@ class KindnessService : Service() {
      * inflating the DATA DONATED stat.
      */
     private fun parseProxyLine(line: String) {
-        Log.d(tag, "Proxy: $line")
-
+        // Never Log.d the raw line: proxy output can contain peer IP
+        // addresses. Only the parsed counters below are logged.
         val trimmed = line.trim().lowercase()
 
         // Capture error/fatal lines so the process monitor can include
@@ -536,6 +702,8 @@ class KindnessService : Service() {
         if (isConnected) {
             peopleHelpedNow.incrementAndGet()
             peopleHelpedTotal.incrementAndGet()
+            Log.d(tag, "Snowflake client connected: now=${peopleHelpedNow.get()}, " +
+                "total=${peopleHelpedTotal.get()}, dataDonated=${dataDonated.get()}")
             broadcastKindnessStats()
         }
 
@@ -546,6 +714,8 @@ class KindnessService : Service() {
             DATA_RELAYED_REGEX.find(trimmed)?.groupValues?.get(1)?.toLongOrNull()?.let { bytes ->
                 dataDonated.addAndGet(bytes)
             }
+            Log.d(tag, "Snowflake client disconnected: now=${peopleHelpedNow.get()}, " +
+                "total=${peopleHelpedTotal.get()}, dataDonated=${dataDonated.get()}")
             broadcastKindnessStats()
         }
     }
@@ -634,22 +804,41 @@ class KindnessService : Service() {
 
     // ── Process Monitoring ────────────────────────────────────────
 
-    private fun startProcessMonitor() {
-        monitorThread = Thread({
+    private fun startProcessMonitor(process: Process) {
+        // [process] and its generation are captured as parameters: this thread
+        // waits on exactly the process it was started for, and a generation
+        // mismatch later proves a stop superseded it. Called under
+        // proxyLifecycleLock from startProxyLocked, so the generation read
+        // cannot race a stop's bump for this process.
+        val monitorGeneration = lifecycleGeneration.get()
+        val thread = Thread({
             try {
-                val process = proxyProcess ?: return@Thread
                 val exitCode = process.waitFor()
                 Log.w(tag, "Snowflake proxy exited with code $exitCode")
-                // Identity-checked. An unconditional `proxyProcess = null` here
-                // could land AFTER stopProxyInternal() returned and a
-                // replacement proxy had already been assigned, wiping the NEW
-                // process's handle. stopProxyInternal() would then see null and
-                // never destroy it — reintroducing exactly the orphaned proxy
-                // that proxyLifecycleLock was added to prevent, and defeating
-                // the `if (proxyProcess != null)` guard so a second proxy could
-                // be started on top of the first.
-                if (proxyProcess === process) {
-                    proxyProcess = null
+                // Superseded by a stop (which bumped the generation, destroyed
+                // the process and is joining this thread)? Then there is
+                // nothing to restart and no notification to rewrite — the stop
+                // already handled both. Returning here also lets that join
+                // finish promptly instead of sleeping through the backoff.
+                if (lifecycleGeneration.get() != monitorGeneration) {
+                    Log.d(tag, "Snowflake proxy monitor superseded by stop — not restarting")
+                    return@Thread
+                }
+                // Identity-checked, under the lifecycle lock. An unconditional
+                // `proxyProcess = null` here could land AFTER
+                // stopProxyInternal() returned and a replacement proxy had
+                // already been assigned, wiping the NEW process's handle.
+                // stopProxyInternal() would then see null and never destroy
+                // it — reintroducing exactly the orphaned proxy that
+                // proxyLifecycleLock was added to prevent, and defeating the
+                // `if (proxyProcess != null)` guard so a second proxy could be
+                // started on top of the first. The generation check above is
+                // the fast path; the identity re-check under the lock is the
+                // authoritative one.
+                synchronized(proxyLifecycleLock) {
+                    if (proxyProcess === process) {
+                        proxyProcess = null
+                    }
                 }
 
                 val prefs = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
@@ -678,8 +867,26 @@ class KindnessService : Service() {
                     }
 
                     Thread.sleep(delay)
+                    // Re-check after the sleep (a stop may have landed during
+                    // it), then enqueue the restart on the lifecycle executor
+                    // instead of starting inline: the executor serializes it
+                    // against any queued stop, and the task re-checks the
+                    // generation under proxyLifecycleLock before starting, so
+                    // a stop queued ahead of it cannot be missed (no orphan).
+                    if (lifecycleGeneration.get() != monitorGeneration) {
+                        Log.d(tag, "Snowflake proxy restart superseded by stop — not restarting")
+                        return@Thread
+                    }
                     if (prefs.getBoolean(Constants.PREF_KINDNESS_ENABLED, false)) {
-                        startProxy()
+                        enqueueLifecycle("Restart Snowflake proxy") {
+                            synchronized(proxyLifecycleLock) {
+                                if (lifecycleGeneration.get() != monitorGeneration) {
+                                    Log.d(tag, "Stale Snowflake proxy restart dropped (generation changed)")
+                                } else {
+                                    startProxyLocked()
+                                }
+                            }
+                        }
                     }
                 } else if (exitCode == 0) {
                     // Clean exit — kindness was likely disabled
@@ -695,8 +902,9 @@ class KindnessService : Service() {
                 Log.e(tag, "Process monitor error", e)
             }
         }, "SnowflakeProxyMonitor")
-        monitorThread?.isDaemon = true
-        monitorThread?.start()
+        thread.isDaemon = true
+        monitorThread = thread
+        thread.start()
     }
 
     // ── Notification ──────────────────────────────────────────────
@@ -777,12 +985,13 @@ class KindnessService : Service() {
 
     // ── Utilities ─────────────────────────────────────────────────
 
-    private fun getPid(): Long {
+    private fun getPid(p: Process): Long {
         return try {
-            val p = proxyProcess ?: return -1L
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val method = Process::class.java.getMethod("pid")
-                (method.invoke(p) as? Long) ?: -1L
+                // Process.pid() returns Int, so casting to Long always failed
+                // and this always returned -1. Cast to Number instead.
+                (method.invoke(p) as? Number)?.toLong() ?: -1L
             } else {
                 -1L
             }
@@ -810,12 +1019,19 @@ class KindnessService : Service() {
          * The monitor is parked either in Process.waitFor() or in the restart
          * backoff sleep; interrupt breaks the sleep but waitFor() returns only
          * when the process actually dies. One second is ample for the sleep
-         * case and bounded for the waitFor case, because destroy() below is
-         * what unblocks it — the join happens before destroy() only to keep the
-         * window small, so an orphaned proxy is never left waiting on a
-         * thread that intends to restart it.
+         * case and bounded for the waitFor case, because destroy() (which runs
+         * before the join, under proxyLifecycleLock) is what unblocks it. The
+         * generation guard covers the case where this timeout expires with
+         * the monitor still alive: it cannot restart afterwards.
          */
         private const val MONITOR_JOIN_TIMEOUT_MS = 1000L
+
+        /**
+         * How long stop/restart waits for the stdout reader thread to drain
+         * and exit before proceeding. destroy() closes the pipe, so the
+         * reader normally sees EOF and ends well within this bound.
+         */
+        private const val STDOUT_JOIN_TIMEOUT_MS = 500L
 
         /**
          * Minimum interval between SharedPreferences writes of the kindness

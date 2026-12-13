@@ -111,6 +111,9 @@ MaintainerNotes: |
   Native binaries (libtor.so, libobfs4proxy.so, libsnowflake.so,
   libsnowflake-proxy.so, libtun2socks.so, libwebtunnel.so) are built from source during
   the F-Droid build process using the scripts in the scripts/ directory.
+  Reproducible-build flags are set in the scripts (Go: -trimpath,
+  -buildid=, -buildvcs=false; C: -ffile-prefix-map, -Wl,--build-id=none)
+  and upstream tarballs are verified against pinned SHA-256 sums.
 
   The scanignore directive tells F-Droid's scanner to skip these
   pre-built binary paths since they are verified to be built from
@@ -164,6 +167,9 @@ AntiFeatures:
   # avoids Google STUN servers.
   - NonFreeNet
 
+# Auto-update follows git tags matching versionName (e.g. v1.0.0). The
+# maintainer must push the release tag for F-Droid to detect new versions;
+# without any tag this never fires.
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 CurrentVersion: '1.0.0'

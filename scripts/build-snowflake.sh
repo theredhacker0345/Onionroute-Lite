@@ -10,16 +10,25 @@ set -euo pipefail
 ABI="${1:-armeabi-v7a}"
 NDK_PATH="${2:-${ANDROID_NDK_HOME:-/opt/android-ndk}}"
 OUTPUT_DIR="${3:-./app/src/main/jniLibs/${ABI}}"
+
+# Resolve OUTPUT_DIR and NDK_PATH to absolute paths BEFORE any `cd` below
+# (same pattern as build-tun2socks.sh), so a relative OUTPUT_DIR cannot
+# silently resolve against the per-ABI build directory after `cd`.
+mkdir -p "${OUTPUT_DIR}"
+OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
+if [ -d "${NDK_PATH}" ]; then
+    NDK_PATH="$(cd "${NDK_PATH}" && pwd)"
+fi
 SNOWFLAKE_VERSION="2.10.1"
 
 API=23
 TOOLCHAIN="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64"
 
 case "${ABI}" in
-    armeabi-v7a) GOARCH="arm"; GOARM="7"; NDK_CC="${TOOLCHAIN}/bin/armv7a-linux-androideabi${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 -fstack-protector-strong"; ABI_LDFLAGS="-Os -fPIE -march=armv7-a -Wl,-z,relro -Wl,-z,now" ;;
-    arm64-v8a)   GOARCH="arm64"; GOARM=""; NDK_CC="${TOOLCHAIN}/bin/aarch64-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=armv8-a -fstack-protector-strong"; ABI_LDFLAGS="-Os -fPIE -march=armv8-a -Wl,-z,relro -Wl,-z,now" ;;
-    x86)         GOARCH="386";  GOARM=""; NDK_CC="${TOOLCHAIN}/bin/i686-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=i686 -fstack-protector-strong"; ABI_LDFLAGS="-Os -fPIE -march=i686 -Wl,-z,relro -Wl,-z,now" ;;
-    x86_64)      GOARCH="amd64"; GOARM=""; NDK_CC="${TOOLCHAIN}/bin/x86_64-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=x86-64 -fstack-protector-strong"; ABI_LDFLAGS="-Os -fPIE -march=x86-64 -Wl,-z,relro -Wl,-z,now" ;;
+    armeabi-v7a) GOARCH="arm"; GOARM="7"; NDK_CC="${TOOLCHAIN}/bin/armv7a-linux-androideabi${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 -fstack-protector-strong -ffile-prefix-map=${NDK_PATH}=."; ABI_LDFLAGS="-Os -fPIE -march=armv7-a -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none" ;;
+    arm64-v8a)   GOARCH="arm64"; GOARM=""; NDK_CC="${TOOLCHAIN}/bin/aarch64-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=armv8-a -fstack-protector-strong -ffile-prefix-map=${NDK_PATH}=."; ABI_LDFLAGS="-Os -fPIE -march=armv8-a -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none" ;;
+    x86)         GOARCH="386";  GOARM=""; NDK_CC="${TOOLCHAIN}/bin/i686-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=i686 -fstack-protector-strong -ffile-prefix-map=${NDK_PATH}=."; ABI_LDFLAGS="-Os -fPIE -march=i686 -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none" ;;
+    x86_64)      GOARCH="amd64"; GOARM=""; NDK_CC="${TOOLCHAIN}/bin/x86_64-linux-android${API}-clang"; ABI_CFLAGS="-Os -fPIE -march=x86-64 -fstack-protector-strong -ffile-prefix-map=${NDK_PATH}=."; ABI_LDFLAGS="-Os -fPIE -march=x86-64 -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none" ;;
     *) echo "ERROR: Unsupported ABI '${ABI}'"; exit 1 ;;
 esac
 
@@ -70,13 +79,13 @@ go get "${SF_MODULE}/proxy@v${SNOWFLAKE_VERSION}"
 
 # ── Build 1: Snowflake Client ────────────────────────────────
 echo "Building Snowflake client for ${ABI}..."
-go build -trimpath -ldflags="-s -w -extldflags '-pie'" \
+go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -extldflags '-pie'" \
     -o snowflake-client \
     "${SF_MODULE}/client"
 
 # ── Build 2: Snowflake Proxy (Kindness Mode) ────────────────
 echo "Building Snowflake proxy for ${ABI}..."
-go build -trimpath -ldflags="-s -w -extldflags '-pie'" \
+go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -extldflags '-pie'" \
     -o snowflake-proxy \
     "${SF_MODULE}/proxy"
 

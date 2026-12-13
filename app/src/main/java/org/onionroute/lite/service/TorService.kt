@@ -65,9 +65,6 @@ import org.onionroute.lite.tor.TorProcessManager
  * pin the CPU awake for the life of the install. 6h is far beyond any real
  * bootstrap, and is only ever reached if every release path fails.
  */
-/** Wake-lock tag, visible in battery stats and dumpsys. */
-private const val WAKE_LOCK_TAG = "onionroute:tor"
-
 /**
  * Minimum gap between notification rebuilds.
  *
@@ -91,7 +88,7 @@ class TorService : Service() {
 
     private val tag = "TorService"
 
-    // PERF: precompiled once — fetchExitIp() runs every 15s while connected;
+    // PERF: precompiled once — fetchExitIp() runs on every event-driven probe;
     // Regex compilation per call wasted CPU on a recurring path.
     private val IS_TOR_REGEX = Regex("\"IsTor\"\\s*:\\s*(true|false)")
     private val IP_REGEX = Regex("\"IP\"\\s*:\\s*\"([^\"]+)\"")
@@ -107,13 +104,13 @@ class TorService : Service() {
     private var bridgeConfig: BridgeConfig? = null
     private var killSwitch: KillSwitch? = null
 
-    private var isTorRunning = false
+    @Volatile private var isTorRunning = false
     private var isSnowflakeEnabled = false
     private var isObfs4Enabled = false
     private var isWebTunnelEnabled = false
 
-    /** Periodic job that fetches the Tor exit IP every 15s and broadcasts
-     *  updates to the UI. Cancelled in stopTorInternal(). */
+    /** Event-driven job that probes the Tor exit IP and broadcasts updates
+     *  to the UI. Cancelled in stopTorInternal(). */
     private var exitIpUpdateJob: Job? = null
     private var lastExitIp: String = ""
 
@@ -336,14 +333,23 @@ class TorService : Service() {
         // The 2-arg overload has existed since API 1 and needs no notification
         // channel, so it is correct on every level from minSdk 23 up. Only the
         // service TYPE argument is version-gated, because it is API 29+.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(Constants.NOTIFICATION_ID, buildNotification("Starting Tor…"),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(Constants.NOTIFICATION_ID, buildNotification("Starting Tor…"))
-        }
-
         val action = intent?.action
+        // Promote to foreground promptly (required for startForegroundService
+        // callers), EXCEPT when Tor is already up/in-flight and this is a
+        // non-start command (circuit polls every 15s, bridge toggles, exit
+        // country): re-promoting would reset the live notification to
+        // "Starting Tor…" over a healthy CONNECTED session. An already-
+        // foreground service stays foreground without re-promotion.
+        val startInFlight = startMutex.isLocked
+        if (!isTorRunning && !startInFlight ||
+            action == Constants.ACTION_START_TOR || action == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(Constants.NOTIFICATION_ID, buildNotification("Starting Tor…"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(Constants.NOTIFICATION_ID, buildNotification("Starting Tor…"))
+            }
+        }
         when (action) {
             Constants.ACTION_START_TOR -> startTorAsync()
             Constants.ACTION_STOP_TOR -> stopTor(startId)
@@ -355,7 +361,10 @@ class TorService : Service() {
             Constants.ACTION_GET_CIRCUITS -> requestCircuits()
             Constants.ACTION_SET_EXIT_COUNTRY -> applyExitCountry(intent.getStringExtra(Constants.EXTRA_EXIT_COUNTRY))
             null -> handleStickyRestart()
-            else -> Log.w(tag, "Unknown action: $action")
+            else -> {
+                Log.w(tag, "Unknown action: $action")
+                stopIfIdle()
+            }
         }
 
         return START_STICKY
@@ -369,6 +378,25 @@ class TorService : Service() {
      * state instead: reconnect if Tor was connected (or auto-start is on),
      * otherwise stop cleanly.
      */
+    /**
+     * Demotes and stops this service when a non-start command arrives while
+     * Tor is neither running nor starting. onStartCommand promotes every
+     * intent to the foreground ("Starting Tor…"); without this, toggles /
+     * circuit polls / exit-country changes made while disconnected strand an
+     * idle foreground service forever (and a STOP_VPN arriving right after
+     * STOP_TOR's stopSelfResult(startId) would resurrect it).
+     */
+    private fun stopIfIdle() {
+        if (isTorRunning || startMutex.isLocked) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
     private fun handleStickyRestart() {
         val prefs = getSharedPreferences(Constants.PREFS_NAME, MODE_PRIVATE)
         val wasConnected = prefs.getBoolean(Constants.PREF_TOR_CONNECTED, false)
@@ -452,6 +480,13 @@ class TorService : Service() {
 
         Log.i(tag, "Starting Tor daemon…")
         if (clearStopFlag) stopRequested = false
+        // Hold the CPU from the START of bootstrap, not only after
+        // PROGRESS=100: the up-to-120s latch await below is exactly when
+        // Doze/network-suspend would otherwise stall tor. Idempotent;
+        // released by stopTorInternal() (bootstrap timeout, stop, crash
+        // paths) and below on generic start failure. The post-bootstrap
+        // acquireWakeLock() remains as the steady-state guarantee.
+        acquireWakeLock()
         broadcastStatus("CONNECTING")
 
         try {
@@ -549,15 +584,23 @@ class TorService : Service() {
             // failed to bootstrap at all).
             val lastProgress = AtomicInteger(0)
 
-            bandwidthTracker?.start(controlConnection) { progress, bootstrapTag ->
-                Log.i(tag, "Bootstrap: $progress% ($bootstrapTag)")
-                lastProgress.set(progress)
-                // Broadcast intermediate progress so the UI shows "CONNECTING 45%"
-                broadcastBootstrapProgress(progress)
-                if (progress >= 100) {
-                    thisLatch.countDown()
+            bandwidthTracker?.start(
+                controlConnection,
+                onBootstrap = { progress, bootstrapTag ->
+                    Log.i(tag, "Bootstrap: $progress% ($bootstrapTag)")
+                    lastProgress.set(progress)
+                    // Broadcast intermediate progress so the UI shows "CONNECTING 45%"
+                    broadcastBootstrapProgress(progress)
+                    if (progress >= 100) {
+                        thisLatch.countDown()
+                    }
+                },
+                onCircuit = {
+                    // A circuit change can move the exit — re-probe promptly
+                    // instead of waiting for the 5-minute fallback.
+                    requestExitIpRefresh()
                 }
-            }
+            )
 
             // Defensive: if Tor finished bootstrapping BEFORE we subscribed to
             // BOOTSTRAP events (e.g. very fast direct connection on a clean
@@ -643,7 +686,7 @@ class TorService : Service() {
             broadcastStatus("CONNECTED")
             updateNotification("OnionRoute Lite — Connected")
 
-            // Start periodic exit-IP polling (every 15s). Broadcasts the
+            // Start event-driven exit-IP probing (NEWNYM/CIRC + 5-min fallback). Broadcasts the
             // Tor exit IP to the UI so the user can see which exit node
             // they're currently using, and notice when it changes (e.g.,
             // after a NEWNYM signal rotates the circuit).
@@ -653,6 +696,9 @@ class TorService : Service() {
 
         } catch (e: Exception) {
             Log.e(tag, "Error starting Tor", e)
+            // Generic start failure never reached stopTorInternal(): release
+            // the early wake lock so a failed start cannot pin the CPU.
+            releaseWakeLock()
             broadcastStatus("ERROR", e.message ?: "Unknown error starting Tor")
         }
     }
@@ -884,6 +930,8 @@ class TorService : Service() {
                 oldValue = oldValue,
                 onRevert = { isSnowflakeEnabled = oldValue }
             )
+        } else {
+            stopIfIdle()
         }
     }
 
@@ -900,6 +948,8 @@ class TorService : Service() {
                 oldValue = oldValue,
                 onRevert = { isObfs4Enabled = oldValue }
             )
+        } else {
+            stopIfIdle()
         }
     }
 
@@ -916,6 +966,8 @@ class TorService : Service() {
                 oldValue = oldValue,
                 onRevert = { isWebTunnelEnabled = oldValue }
             )
+        } else {
+            stopIfIdle()
         }
     }
 
@@ -966,6 +1018,10 @@ class TorService : Service() {
     private fun handleVpnStop() {
         killSwitch?.setVpnMode(false)
         Log.d(tag, "VPN stop signal received")
+        // Tor itself may be stopped (this intent often trails ACTION_STOP_TOR,
+        // defeating its stopSelfResult(startId) with a newer startId):
+        // demote/stop instead of stranding a "Starting Tor…" FGS.
+        stopIfIdle()
     }
 
     /**
@@ -975,6 +1031,7 @@ class TorService : Service() {
     private fun requestNewCircuit() {
         if (!isTorRunning) {
             Log.w(tag, "Cannot request new circuit — Tor not running")
+            stopIfIdle()
             return
         }
 
@@ -1005,7 +1062,10 @@ class TorService : Service() {
      */
     private fun requestCircuits() {
         val conn = torControlConnection
-        if (conn == null || !isTorRunning) return
+        if (conn == null || !isTorRunning) {
+            stopIfIdle()
+            return
+        }
 
         serviceScope.launch {
             try {
@@ -1032,6 +1092,7 @@ class TorService : Service() {
             // Not connected — nothing to apply live; the pref is already
             // saved and will land in the next torrc generation.
             Log.i(tag, "Exit country '$code' saved (applies on next connect)")
+            stopIfIdle()
             return
         }
 
@@ -1158,10 +1219,11 @@ class TorService : Service() {
     }
 
     /**
-     * Starts a background job that fetches the Tor exit IP every
-     * [Constants.EXIT_IP_UPDATE_INTERVAL_MS] (15 seconds) by making an
-     * HTTPS request to check.torproject.org/api/ip through the Tor SOCKS5
-     * proxy on 127.0.0.1:9050.
+     * Starts a background job that probes the Tor exit IP event-driven
+     * (refresh signal on NEWNYM/circuit events, 5-minute fallback; the
+     * 15s interval is only the failure-backoff base) via an HTTPS request
+     * to check.torproject.org/api/ip through the Tor SOCKS5 proxy on
+     * 127.0.0.1:9050.
      *
      * The first fetch happens immediately so the user sees their IP within a
      * few seconds of connecting.
@@ -1182,7 +1244,12 @@ class TorService : Service() {
     private fun startExitIpUpdates() {
         exitIpUpdateJob?.cancel()
         exitIpUpdateJob = serviceScope.launch {
-            Log.i(tag, "Starting exit IP update job (every ${Constants.EXIT_IP_UPDATE_INTERVAL_MS}ms)")
+            // Arm the one-shot refresh signal BEFORE the first wait. It used
+            // to start null and was only ever (re)installed by
+            // requestExitIpRefresh() when already non-null — i.e. never — so
+            // the healthy path below had no delay at all and busy-looped.
+            exitIpRefreshSignal = kotlinx.coroutines.CompletableDeferred()
+            Log.i(tag, "Starting exit IP update job (event-driven, ${EXIT_IP_FALLBACK_INTERVAL_MS}ms fallback)")
             // PERF: back off exponentially when fetches fail (tor degraded,
             // circuit churn, no network). A healthy connection polls every
             // 15s as before; after repeated failures the interval stretches
@@ -1219,8 +1286,17 @@ class TorService : Service() {
                 } else {
                     // EVENT-DRIVEN while healthy: sleep until something asks for
                     // a refresh, or until the long fallback catches drift.
-                    exitIpRefreshSignal?.let { signal ->
+                    // A null signal must still delay — never spin.
+                    val signal = exitIpRefreshSignal
+                    if (signal == null) {
+                        delay(EXIT_IP_FALLBACK_INTERVAL_MS)
+                    } else {
                         withTimeoutOrNull(EXIT_IP_FALLBACK_INTERVAL_MS) { signal.await() }
+                        // One-shot: install a fresh signal for the next wait
+                        // (unless a refresh already replaced it).
+                        if (exitIpRefreshSignal === signal) {
+                            exitIpRefreshSignal = kotlinx.coroutines.CompletableDeferred()
+                        }
                     }
                 }
             }
@@ -1246,11 +1322,11 @@ class TorService : Service() {
      * is waiting.
      */
     private fun requestExitIpRefresh() {
-        val signal = exitIpRefreshSignal
-        if (signal != null) {
-            signal.complete(Unit)
-            exitIpRefreshSignal = kotlinx.coroutines.CompletableDeferred()
-        }
+        // Completing the pending signal wakes the waiter; the update job
+        // installs a fresh one-shot signal after each wait. If no job is
+        // running (signal null) this is a harmless no-op — the job arms its
+        // own signal at start and probes immediately on entry anyway.
+        exitIpRefreshSignal?.complete(Unit)
     }
 
     /** Broadcasts one connection-health latency sample to the UI. */
@@ -1280,7 +1356,7 @@ class TorService : Service() {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "OnionRoute-Lite/1.0")
+                setRequestProperty("User-Agent", "OnionRoute-Lite/${Constants.APP_VERSION}")
             }
             val responseCode = connection.responseCode
             if (responseCode != 200) {
@@ -1288,7 +1364,7 @@ class TorService : Service() {
                 return null
             }
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-            Log.d(tag, "Exit IP response: $body")
+            Log.d(tag, "Exit IP response received (${body.length} bytes)")
             // Parse {"IsTor":true,"IP":"1.2.3.4"} without a JSON library
             // (avoid adding org.json dependency for this small feature).
             val isTorMatch = IS_TOR_REGEX.find(body)

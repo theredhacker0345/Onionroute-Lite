@@ -27,15 +27,15 @@ cd /path/to/Onionroute-Lite
 cat metadata/org.onionroute.lite.yml | grep -A2 "Builds:"
 ```
 
-You should see:
-```yaml
-Builds:
-  - versionName: '1.0.0'
-    versionCode: 1000
-    commit: 9b533dd5e96b9fbc9efb92204ee8ceb81c8961ca
+The `commit` field under `Builds:` must be the full 40-char hash of the
+commit you are submitting. Get the current hash with:
+
+```bash
+git rev-parse HEAD
 ```
 
-If the commit hash is different (because you made more commits), update it:
+If the metadata `commit` field does not match `git rev-parse HEAD` (because
+you made more commits since it was last updated), update it:
 ```bash
 yq -i ".Builds[0].commit = \"$(git rev-parse HEAD)\"" metadata/org.onionroute.lite.yml
 git add metadata/org.onionroute.lite.yml
@@ -106,17 +106,17 @@ git push origin org.onionroute.lite
 **Categories:** Internet, Security
 
 ### Build
-- **Native binaries** (Tor 0.4.9.9, obfs4proxy, snowflake, snowflake-proxy, tun2socks) built from source via NDK r26d + Go 1.21
-- **Reproducible build** flags enabled (`-trimpath`, `-ffile-prefix-map`, `-Wl,--build-id=none`, `-buildid=`, `-buildvcs=false`)
+- **Native binaries** (Tor 0.4.9.8, obfs4proxy, snowflake, snowflake-proxy, tun2socks, webtunnel-client) built from source via NDK r26d + Go 1.21
+- **Reproducible build** flags enabled in the build scripts (Go: `-trimpath`, `-buildid=`, `-buildvcs=false`; C: `-ffile-prefix-map`, `-Wl,--build-id=none`)
 - **Compiler hardening** on Tor build (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, `-Wl,-z,relro,-z,now`)
-- **All 4 ABIs** supported (armeabi-v7a, arm64-v8a, x86, x86_64)
+- **ARM-only release**: armeabi-v7a + arm64-v8a (x86/x86_64 emulator-only)
 - **Single universal APK** (fdroid flavor disables ABI splits)
 
 ### Verification
-- Manually run GitLab CI jobs: https://gitlab.com/theredhacker0345/Onionroute-Lite/-/pipelines
-- The `emulator_runtime` job (API 34, x86_64) verifies launch and native binaries when an `android-kvm` runner is available
-- Lint report is attached to the manually started debug build job
-- Static analysis (BUGS.md) — all findings addressed
+- Manually run GitLab CI pipelines: https://gitlab.com/theredhacker0345/Onionroute-Lite/-/pipelines (web-triggered only)
+- The manual `android_verify` job validates the F-Droid metadata, builds the native libraries for armeabi-v7a + arm64-v8a, and assembles the fdroid debug/release APKs
+- Lint report is attached as an artifact of the manually started `android_verify` job
+- Static analysis notes: BUGS.md
 
 ### Notes
 - `extractNativeLibs=true` is required because Tor/obfs4proxy/snowflake are PIE executables run via ProcessBuilder, not shared libraries loaded via System.loadLibrary()

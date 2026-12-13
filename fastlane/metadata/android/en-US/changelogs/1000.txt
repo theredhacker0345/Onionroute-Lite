@@ -1,6 +1,6 @@
 Version 1.0.0 — Initial release
 
-• All 4 ABIs supported: armeabi-v7a, arm64-v8a, x86, x86_64
+• ARM-only release: armeabi-v7a + arm64-v8a (x86/x86_64 are emulator-only and not packaged)
 • Kindness Mode: run Snowflake proxy to help censored users
 • Kindness stats dashboard: real-time count of people helped
 • Quick Settings tiles: Connect toggle + New Circuit
@@ -12,12 +12,13 @@ Version 1.0.0 — Initial release
 • Bandwidth speed graph
 
 Security & Stability:
-• Tor 0.4.9.9 with OpenSSL 1.1.1w
+• Tor 0.4.9.8 with OpenSSL 3.0.15
 • NDK r26d aligned across all native build scripts
 • foregroundServiceType=specialUse for Android 14 (API 34) compliance
 • Network security config: cleartext only to localhost
 • Compiler hardening: -fstack-protector-strong, -D_FORTIFY_SOURCE=2, -Wl,-z,relro,-z,now
-• Reproducible build flags: -trimpath, -ffile-prefix-map, -Wl,--build-id=none
+• Reproducible build flags: Go -trimpath/-buildid=/-buildvcs=false; C -ffile-prefix-map/-Wl,--build-id=none
+• Native downloads verified with pinned SHA-256 checksums
 • TorControlConnection race condition fixed
 • BandwidthTracker conflicting read fixed
 • Kindness + WebTunnel toggle state restored on app restart
@@ -27,6 +28,6 @@ Security & Stability:
 F-Droid:
 • GPL-3.0-or-later license
 • Reproducible build configuration
-• Native binaries built from source (Tor, obfs4proxy, snowflake, tun2socks)
+• Native binaries built from source (Tor, obfs4proxy, snowflake, snowflake-proxy, tun2socks, webtunnel-client)
 • NonFreeNet AntiFeature declared
 • FOSS-only STUN servers (no Google STUN by default)

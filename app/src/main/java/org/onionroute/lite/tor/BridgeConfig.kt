@@ -27,69 +27,6 @@ class BridgeConfig(private val context: Context) {
         context.getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    // ── Snowflake ─────────────────────────────────────────────────
-
-    /**
-     * Checks if Snowflake is enabled in preferences.
-     */
-    fun isSnowflakeEnabled(): Boolean {
-        return prefs.getBoolean(Constants.PREF_SNOWFLAKE_ENABLED, false)
-    }
-
-    /**
-     * Enables or disables Snowflake bridge.
-     */
-    fun setSnowflakeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(Constants.PREF_SNOWFLAKE_ENABLED, enabled).apply()
-        Log.i(tag, "Snowflake ${if (enabled) "enabled" else "disabled"}")
-    }
-
-    /**
-     * Returns the Snowflake bridge configuration lines for torrc.
-     */
-    fun getSnowflakeConfig(): List<String> {
-        val nativeLibDir = context.applicationInfo.nativeLibraryDir
-        return listOf(
-            "ClientTransportPlugin snowflake exec $nativeLibDir/${Constants.BINARY_SNOWFLAKE}",
-            "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=${Constants.SNOWFLAKE_BROKER_URL} fronts=${Constants.SNOWFLAKE_FRONT_DOMAIN} ice=${Constants.SNOWFLAKE_ICE_SERVERS}",
-            "UseBridges 1"
-        )
-    }
-
-    // ── obfs4 ─────────────────────────────────────────────────────
-
-    /**
-     * Checks if obfs4 is enabled in preferences.
-     */
-    fun isObfs4Enabled(): Boolean {
-        return prefs.getBoolean(Constants.PREF_OBFS4_ENABLED, false)
-    }
-
-    /**
-     * Enables or disables obfs4 bridge.
-     */
-    fun setObfs4Enabled(enabled: Boolean) {
-        prefs.edit().putBoolean(Constants.PREF_OBFS4_ENABLED, enabled).apply()
-        Log.i(tag, "obfs4 ${if (enabled) "enabled" else "disabled"}")
-    }
-
-    // ── WebTunnel ────────────────────────────────────────────────
-
-    /**
-     * Checks if WebTunnel is enabled in preferences.
-     */
-    fun isWebTunnelEnabled(): Boolean {
-        return prefs.getBoolean(Constants.PREF_WEBTUNNEL_ENABLED, false)
-    }
-
-    /**
-     * Enables or disables WebTunnel bridge.
-     */
-    fun setWebTunnelEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(Constants.PREF_WEBTUNNEL_ENABLED, enabled).apply()
-        Log.i(tag, "WebTunnel ${if (enabled) "enabled" else "disabled"}")
-    }
-
     // ── Custom Bridges ────────────────────────────────────────────
 
     /**
@@ -364,8 +301,8 @@ class BridgeConfig(private val context: Context) {
         // ── Bridge line grammar ──────────────────────────────────────
         //
         // Shapes taken from Constants.DEFAULT_OBFS4_BRIDGES,
-        // Constants.DEFAULT_WEBTUNNEL_BRIDGES and the snowflake line in
-        // BridgeConfig.getSnowflakeConfig():
+        // Constants.DEFAULT_WEBTUNNEL_BRIDGES and the snowflake line built
+        // in TorProcessManager.snowflakeFallbackLine():
         //
         //   obfs4    <addr> <fpr> cert=<base64> [iat-mode=N]
         //   webtunnel <addr> <fpr> url=<https url> [ver=<version>]

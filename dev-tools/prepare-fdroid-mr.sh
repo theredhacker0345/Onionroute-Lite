@@ -35,7 +35,7 @@ METADATA_FILE="metadata/${APP_ID}.yml"
 BRANCH_NAME="${APP_ID}"
 
 # Your GitLab username (CHANGE THIS!)
-GITLAB_USER="${GITLAB_USER:-darkmaster0345}"
+GITLAB_USER="${GITLAB_USER:-theredhacker0345}"
 
 # Fork URL (CHANGE THIS if your GitLab username is different!)
 FORK_URL="https://gitlab.com/${GITLAB_USER}/fdroiddata.git"
@@ -50,13 +50,25 @@ if [ ! -d ".git" ]; then
     echo "ERROR: Not a git repository. Run this from the OnionRoute-Lite repo root."
     exit 1
 fi
+# The metadata commit field must point at HEAD; uncommitted changes would
+# make it point at a tree that does not include them. Abort on a dirty tree.
+if [ -n "$(git status --porcelain)" ]; then
+    echo "ERROR: Working tree is dirty. Commit or stash your changes first:"
+    git status --short
+    exit 1
+fi
+CURRENT_BRANCH="$(git branch --show-current)"
+if [ -z "$CURRENT_BRANCH" ]; then
+    echo "ERROR: Detached HEAD. Check out a branch first so the metadata commit can be pushed."
+    exit 1
+fi
 
 # ── Step 2: Get the current commit hash ───────────────────────
 echo ""
 echo "=== Step 2: Get current commit hash ==="
 COMMIT_HASH=$(git rev-parse HEAD)
 echo "Current commit: $COMMIT_HASH"
-echo "Current branch: $(git branch --show-current)"
+echo "Current branch: $CURRENT_BRANCH"
 echo "Latest tag: $(git describe --tags --abbrev=0 2>/dev/null || echo '(none)')"
 
 # ── Step 3: Update metadata commit field ──────────────────────
@@ -89,7 +101,7 @@ echo ""
 echo "=== Step 5: Push to origin ==="
 echo "Push the metadata update to your GitLab fork?"
 read -p "Press Enter to continue, or Ctrl+C to abort..." _
-git push origin main
+git push origin HEAD
 
 # ── Step 6: Clone fdroiddata fork ─────────────────────────────
 echo ""
@@ -101,6 +113,9 @@ cd "${WORK_DIR}/fdroiddata"
 
 # Add upstream remote to sync
 git remote add upstream https://gitlab.com/fdroid/fdroiddata.git
+# The clone's `origin` already points at FORK_URL; register it explicitly as
+# `fork` as well, since the push below targets the `fork` remote by name.
+git remote add fork "$FORK_URL"
 git fetch upstream
 git checkout -b "$BRANCH_NAME" upstream/master
 
@@ -160,17 +175,17 @@ cat << 'MRDESC'
 **Categories:** Internet, Security
 
 ### Build
-- **Native binaries** (Tor 0.4.9.9, obfs4proxy, snowflake, snowflake-proxy, tun2socks) built from source via NDK r26d + Go 1.21
-- **Reproducible build** flags enabled (`-trimpath`, `-ffile-prefix-map`, `-Wl,--build-id=none`, `-buildid=`, `-buildvcs=false`)
+- **Native binaries** (Tor 0.4.9.8, obfs4proxy, snowflake, snowflake-proxy, tun2socks, webtunnel-client) built from source via NDK r26d + Go 1.21
+- **Reproducible build** flags enabled in the build scripts (Go: `-trimpath`, `-buildid=`, `-buildvcs=false`; C: `-ffile-prefix-map`, `-Wl,--build-id=none`)
 - **Compiler hardening** on Tor build (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, `-Wl,-z,relro,-z,now`)
-- **All 4 ABIs** supported (armeabi-v7a, arm64-v8a, x86, x86_64)
+- **ARM-only release**: armeabi-v7a + arm64-v8a (x86/x86_64 are not packaged)
 - **Single universal APK** (fdroid flavor disables ABI splits)
 
 ### Verification
-- Manually run GitLab CI jobs: https://gitlab.com/theredhacker0345/Onionroute-Lite/-/pipelines
-- The `emulator_runtime` job (API 34, x86_64) verifies launch and native binaries when an `android-kvm` runner is available
-- Lint report is attached to the manually started debug build job
-- Static analysis (BUGS.md) — all findings addressed
+- Manually run GitLab CI pipelines: https://gitlab.com/theredhacker0345/Onionroute-Lite/-/pipelines (web-triggered only)
+- The manual `android_verify` job validates the F-Droid metadata, builds the native libraries for armeabi-v7a + arm64-v8a, and assembles the fdroid debug/release APKs
+- Lint report is attached as an artifact of the manually started `android_verify` job
+- Static analysis notes: BUGS.md
 
 ### Notes
 - `extractNativeLibs=true` is required because Tor/obfs4proxy/snowflake are PIE executables run via ProcessBuilder, not shared libraries loaded via System.loadLibrary()

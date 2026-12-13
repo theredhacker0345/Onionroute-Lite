@@ -87,3 +87,7 @@ ci-results-v3/
 ci-results-final/
 ci-debug/
 ci-fixed/
+
+# Built release APKs are published via GitLab Releases, not tracked
+/releases/
+/tool-results/

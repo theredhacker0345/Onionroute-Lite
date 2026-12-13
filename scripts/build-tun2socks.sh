@@ -141,8 +141,28 @@ if [ ! -d "${HEV_DIR}" ]; then
         https://github.com/heiher/hev-socks5-tunnel.git \
         "${HEV_DIR}"
 else
-    echo "hev-socks5-tunnel already cloned, ensuring submodules are present..."
-    cd "${HEV_DIR}" && git submodule update --init --recursive 2>/dev/null || true
+    echo "hev-socks5-tunnel already cloned, checking out pinned v${HEV_VERSION}..."
+    # Do not trust whatever happens to be checked out in a reused clone:
+    # check out the pinned tag, then verify HEAD is that tag's commit.
+    if ! git -C "${HEV_DIR}" checkout "${HEV_VERSION}"; then
+        echo "ERROR: failed to check out pinned hev-socks5-tunnel tag ${HEV_VERSION} in ${HEV_DIR}" >&2
+        exit 1
+    fi
+    EXPECTED_COMMIT="$(git -C "${HEV_DIR}" rev-parse "${HEV_VERSION}^{commit}")"
+    ACTUAL_COMMIT="$(git -C "${HEV_DIR}" rev-parse HEAD)"
+    if [ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+        echo "ERROR: hev-socks5-tunnel HEAD mismatch after checkout of ${HEV_VERSION}" >&2
+        echo "  expected (${HEV_VERSION}): ${EXPECTED_COMMIT}" >&2
+        echo "  actual (HEAD):            ${ACTUAL_COMMIT}" >&2
+        exit 1
+    fi
+    echo "hev-socks5-tunnel pinned tag OK: ${HEV_VERSION} (${ACTUAL_COMMIT})"
+    # Submodules (third-part/: yaml, lwip, hev-task-system) are REQUIRED to
+    # build; fail loudly instead of proceeding with a broken tree.
+    if ! git -C "${HEV_DIR}" submodule update --init --recursive; then
+        echo "ERROR: failed to initialise hev-socks5-tunnel submodules in ${HEV_DIR}" >&2
+        exit 1
+    fi
 fi
 
 # ── Build with ndk-build ─────────────────────────────────────
@@ -201,7 +221,8 @@ JNI_CLSNAME="Tun2SocksNative"
     NDK_LIBS_OUT="${NDK_TMPDIR}/libs" \
     NDK_OUT="${NDK_TMPDIR}/obj" \
     APP_OPTIM=release \
-    APP_CFLAGS="-O3 -DPKGNAME=${JNI_PKGNAME} -DCLSNAME=${JNI_CLSNAME}" \
+    APP_CFLAGS="-O3 -ffile-prefix-map=${HEV_DIR}=. -ffile-prefix-map=${NDK_TMPDIR}=. -DPKGNAME=${JNI_PKGNAME} -DCLSNAME=${JNI_CLSNAME}" \
+    APP_LDFLAGS="-Wl,--build-id=none" \
     -j$(nproc)
 
 # ── Verify the JNI bridge is actually wired for this ABI ──────

@@ -19,6 +19,8 @@ variables:
   ANDROID_NDK_HOME: "$CI_PROJECT_DIR/.android-sdk/ndk/26.3.11579264"
   GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
   GO_VERSION: "1.21.13"
+  GO_SHA256: "502fc16d5910562461e6a6631fb6377de2322aad7304bf2bcd23500ba9dab4a7"
+  ANDROID_CMDLINE_TOOLS_SHA256: "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258"
   NDK_VERSION: "26.3.11579264"
 
 default:
@@ -34,6 +36,7 @@ default:
         curl --fail --location --retry 3 --silent --show-error \
           --output /tmp/android-commandline-tools.zip \
           "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+        echo "${ANDROID_CMDLINE_TOOLS_SHA256}  /tmp/android-commandline-tools.zip" | sha256sum -c -
         unzip -q /tmp/android-commandline-tools.zip -d /tmp/android-commandline-tools
         mv /tmp/android-commandline-tools/cmdline-tools "$ANDROID_SDK_ROOT/cmdline-tools/latest"
       fi
@@ -51,6 +54,7 @@ default:
         curl --fail --location --retry 3 --silent --show-error \
           --output /tmp/go.tar.gz \
           "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
+        echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c -
         tar -C /opt -xzf /tmp/go.tar.gz
       fi
     - export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:/opt/go/bin:$PATH"
@@ -67,6 +71,8 @@ android_verify:
   script:
     - |
       python3 - <<'PY'
+      import os
+      import re
       from pathlib import Path
       import yaml
 
@@ -80,6 +86,35 @@ android_verify:
           raise SystemExit("SourceCode must use the GitLab canonical project URL")
       if not metadata["Repo"].endswith("Onionroute-Lite.git"):
           raise SystemExit("Repo must point to the GitLab clone URL")
+      if len(str(metadata["Summary"])) > 80:
+          raise SystemExit("Metadata Summary must be <= 80 characters")
+      builds = metadata.get("Builds") or []
+      if not builds:
+          raise SystemExit("Metadata must contain at least one Builds entry")
+      build = builds[0]
+      commit = str(build.get("commit", ""))
+      if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+          raise SystemExit(f"Builds[0].commit must be a 40-char hex hash, got: {commit!r}")
+      version_code = build.get("versionCode")
+      if not isinstance(version_code, int) or isinstance(version_code, bool):
+          raise SystemExit(f"Builds[0].versionCode must be an int, got: {version_code!r}")
+      native_libs = ["libtor.so", "libobfs4proxy.so", "libsnowflake.so", "libsnowflake-proxy.so", "libtun2socks.so", "libwebtunnel.so"]
+      scanignore = build.get("scanignore") or []
+      missing_libs = [
+          f"app/src/main/jniLibs/{abi}/{lib}"
+          for abi in ("armeabi-v7a", "arm64-v8a")
+          for lib in native_libs
+          if f"app/src/main/jniLibs/{abi}/{lib}" not in scanignore
+      ]
+      if missing_libs:
+          raise SystemExit(f"Builds[0].scanignore is missing native libs: {', '.join(missing_libs)}")
+      # Metadata names the NDK by its "rXX" release string (r26d); CI pins the
+      # equivalent numeric NDK_VERSION (26.3.11579264 == r26d). Both must agree.
+      if str(build.get("ndk", "")) != "r26d":
+          raise SystemExit(f"Builds[0].ndk must be 'r26d' to match CI NDK_VERSION, got: {build.get('ndk')!r}")
+      ci_ndk_version = os.environ.get("NDK_VERSION", "")
+      if ci_ndk_version and not ci_ndk_version.startswith("26."):
+          raise SystemExit(f"CI NDK_VERSION must be the r26d equivalent (26.x), got: {ci_ndk_version!r}")
       print("F-Droid metadata YAML and required fields: OK")
       PY
     - test -f LICENSE

@@ -73,8 +73,17 @@ class ConnectTileService : TileService() {
             override fun onReceive(context: Context, intent: Intent) {
                 val status = intent.getStringExtra(Constants.EXTRA_TOR_STATUS)
                 Log.d(tag, "Status update received: $status")
-                val connected = status == "CONNECTED"
-                prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, connected).apply()
+                // Only terminal tor states own PREF_TOR_CONNECTED (mirrors
+                // TorService.broadcastStatus). VPN-only broadcasts carry no
+                // tor-status extra and BOOTSTRAPPING is non-terminal:
+                // writing false for those flipped the tile to Disconnected
+                // while Tor was up, so the next tap STARTed instead of
+                // STOPping (and TorVpnService.ensureTorStarted read the
+                // clobbered flag). Non-terminal: refresh tile only.
+                when (status) {
+                    "CONNECTED" -> prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, true).apply()
+                    "DISCONNECTED", "ERROR" -> prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, false).apply()
+                }
                 updateTile()
             }
         }
@@ -124,11 +133,20 @@ class ConnectTileService : TileService() {
                 startService(intent)
             }
 
-            // Also stop VPN if running
+            // Also stop VPN if running. startForegroundService (not plain
+            // startService): a TileService runs in the background and a
+            // plain background start can throw IllegalStateException on
+            // API 26+ — after the Tor stop intent above already went out,
+            // which would strand the VPN. TorVpnService promotes itself to
+            // the foreground in onStartCommand for every action.
             val vpnIntent = Intent(this, TorVpnService::class.java).apply {
                 action = Constants.ACTION_STOP_VPN
             }
-            startService(vpnIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(vpnIntent)
+            } else {
+                startService(vpnIntent)
+            }
 
             // Don't write PREF_TOR_CONNECTED here — TorService.broadcastStatus()
             // will write it when it broadcasts DISCONNECTED. Writing it here
@@ -246,8 +264,17 @@ class RefreshTileService : TileService() {
             override fun onReceive(context: Context, intent: Intent) {
                 val status = intent.getStringExtra(Constants.EXTRA_TOR_STATUS)
                 Log.d(tag, "Status update received: $status")
-                val connected = status == "CONNECTED"
-                prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, connected).apply()
+                // Only terminal tor states own PREF_TOR_CONNECTED (mirrors
+                // TorService.broadcastStatus). VPN-only broadcasts carry no
+                // tor-status extra and BOOTSTRAPPING is non-terminal:
+                // writing false for those flipped the tile to Disconnected
+                // while Tor was up, so the next tap STARTed instead of
+                // STOPping (and TorVpnService.ensureTorStarted read the
+                // clobbered flag). Non-terminal: refresh tile only.
+                when (status) {
+                    "CONNECTED" -> prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, true).apply()
+                    "DISCONNECTED", "ERROR" -> prefs.edit().putBoolean(Constants.PREF_TOR_CONNECTED, false).apply()
+                }
                 updateTile()
             }
         }

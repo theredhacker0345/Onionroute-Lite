@@ -46,6 +46,11 @@ to `/dev/urandom`. `getentropy` is absent from Bionic below API 28, so Android
 6.0 never calls it — the weak undefined symbol does not fail the link. Worth
 knowing before anyone relinks tor against API ≥ 28 stubs.
 
+> Update: tor now builds against OpenSSL 3.0.15 (upgraded from EOL 1.1.1w,
+> pinned SHA-256 in `scripts/build-tor.sh`). OpenSSL 3.0's `rand_unix.c`
+> uses the same runtime-guarded `getentropy`→`/dev/urandom` fallback, so
+> the note above still applies.
+
 Full rule catalogue and methodology:
 <https://github.com/theredhacker0345/Eco-Trace>
 

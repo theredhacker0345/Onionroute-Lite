@@ -9,16 +9,24 @@ plugins {
 android {
     namespace 'org.onionroute.lite'
     compileSdk 34
+    // Pin the NDK so local builds cannot silently use a different one than
+    // CI (.gitlab-ci.yml) and F-Droid (metadata ndk: r26d) — 26.3.11579264.
+    ndkVersion "26.3.11579264"
 
     defaultConfig {
         applicationId "org.onionroute.lite"
         minSdk 23          // Android 6.0.1 — Samsung Grand Prime Plus
         targetSdk 34       // API 34 for foregroundServiceType=specialUse
-        versionCode 1
+        // 1000 is the F-Droid versionCode (metadata Builds versionCode and
+        // fastlane changelog 1000.txt). Previously derived as 1*1000 via a
+        // deprecated applicationVariants override for per-ABI splits that
+        // no longer exist; versionName here is the single version source
+        // (Constants.APP_VERSION reads BuildConfig.VERSION_NAME).
+        versionCode 1000
         versionName "1.0.0"
 
-        // No abiFilters — jniLibs contains all ABIs built by scripts;
-        // the splits block below generates per-ABI APKs instead.
+        // No default abiFilters — the fdroid flavor/build types below pin
+        // ARM ABIs for release and add x86_64 for debug (emulator) builds.
 
         // Reproducible build: freeze build timestamp
         buildConfigField "long", "BUILD_TIMESTAMP", "0L"
@@ -29,38 +37,10 @@ android {
         resourceConfigurations += ['en']
     }
 
-    // ── Per-ABI APK splits ────────────────────────────────────────
-    // Generates separate APKs for each ABI plus a universal APK.
-    // Version code offset ensures each ABI gets a unique, ascending
-    // version code for Play Store multi-APK delivery.
-    // NOTE: Splits are disabled for the fdroid flavor (see productFlavors
-    // below) so that F-Droid produces a single universal APK containing
-    // all 4 ABIs. Only the gplay flavor uses per-ABI splits.
-    splits {
-        abi {
-            enable = true
-            reset()
-            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
-            universalApk = true
-        }
-    }
-
-    // ── Version code offset per ABI ────────────────────────────────
-    // Each ABI gets a version code offset so that Play Store can
-    // differentiate APKs. The base versionCode (from defaultConfig)
-    // is multiplied by 1000 and an ABI-specific offset is added:
-    //   armeabi-v7a: +1, arm64-v8a: +2, x86: +3, x86_64: +4, universal: +0
-    android.applicationVariants.all { variant ->
-        variant.outputs.each { output ->
-            def baseAbiVersionCode = project.ext.abiVersionCodes.get(output.getFilter("ABI")) ?: 0
-            output.versionCodeOverride =
-                (variant.versionCode * 1000) + baseAbiVersionCode
-        }
-    }
-
     // ── Product Flavors ─────────────────────────────────────────
-    // fdroid: Pure FOSS build — no proprietary deps whatsoever
-    // gplay:  Play Store variant (reserved for future Crashlytics etc.)
+    // fdroid: the only flavor — pure FOSS, no proprietary deps. (A reserved
+    // "gplay" flavor was removed: it shipped debug-signed releases whose
+    // x86 splits contained no native libraries, and nothing used it.)
     flavorDimensions = ["distribution"]
     productFlavors {
         fdroid {
@@ -70,11 +50,8 @@ android {
             // (no -fdroid suffix) so the metadata's versionName matches
             // the APK's versionName exactly for reproducibility verification.
             //
-            // F-Droid: disable ABI splits → produces single universal APK.
-            // F-Droid publishes one APK per versionCode; per-ABI splits
-            // would confuse its infrastructure.
-            splits.abi.enable = false
-
+            // Single universal APK (no ABI splits): F-Droid publishes one
+            // APK per versionCode.
             // ABI filters differ between debug and release:
             //   - release: ARM-only (armeabi-v7a + arm64-v8a) to keep
             //     APK size small for real users (~99% of Android devices
@@ -87,11 +64,6 @@ android {
             ndk {
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
-        }
-        gplay {
-            dimension "distribution"
-            buildConfigField "boolean", "FDROID_BUILD", "false"
-            // Play Store: keep ABI splits enabled for smaller per-device downloads
         }
     }
 
@@ -110,8 +82,11 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
 
-            // Use debug keystore for now (F-Droid will re-sign)
-            signingConfig signingConfigs.debug
+            // No signingConfig: release APKs are UNSIGNED here and signed
+            // downstream (F-Droid re-signs with its own key). Signing a
+            // distributable release with the committed, publicly-known
+            // debug keystore let anyone forge updates to sideloaded APKs.
+            // For a locally installable signed build use the debug variant.
 
             // Release builds: ARM-only (armeabi-v7a + arm64-v8a).
             // x86/x86_64 are emulator-only and would double the APK size
@@ -159,16 +134,11 @@ android {
         }
     }
 
-    // ABI version code offsets for per-ABI APKs
-    project.ext.abiVersionCodes = [
-        'armeabi-v7a': 1,
-        'arm64-v8a'  : 2,
-        'x86'        : 3,
-        'x86_64'     : 4
-    ]
-
     // ── APK Size Optimization ─────────────────────────────────────
-    // Maximum compression + strip all unnecessary files
+    // Maximum compression + strip version/metadata cruft. Dependency
+    // LICENSE/NOTICE files are deliberately NOT excluded: Apache-2.0
+    // notices for Compose/AndroidX ship inside the distributed APK
+    // (DependencyInfoBlock exclusion below is the separate F-Droid rule).
     packagingOptions {
         resources {
             excludes += [
@@ -177,10 +147,6 @@ android {
                 '/META-INF/*.version',
                 '/META-INF/*.kotlin_module',
                 '/META-INF/DEPENDENCIES',
-                '/META-INF/LICENSE',
-                '/META-INF/LICENSE.txt',
-                '/META-INF/NOTICE',
-                '/META-INF/NOTICE.txt',
                 'kotlin/**',
                 'DebugProbesKt.bin',
                 '**/attach_hotspot_windows.dll',
@@ -198,7 +164,7 @@ android {
     }
 
     lint {
-        abortOnError false
+        abortOnError true
         checkReleaseBuilds true
     }
 
@@ -257,13 +223,9 @@ dependencies {
     // Compose integration with Activity (Apache-2.0)
     implementation 'androidx.activity:activity-compose:1.8.2'
 
-    // Compose navigation (Apache-2.0) — only used for type safety
-    implementation 'androidx.navigation:navigation-compose:2.7.7'
-
     // Lifecycle (Apache-2.0) — only what's needed
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.7.0'
     implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.7.0'
-    implementation 'androidx.lifecycle:lifecycle-service:2.7.0'
 
     // Coroutines (Apache-2.0)
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'

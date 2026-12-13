@@ -95,12 +95,18 @@ private val SNOWFLAKE_BRANCH_DIRECTIONS = floatArrayOf(-1f, 1f)
 fun KindnessScreen(appState: OnionRouteAppState) {
     val context = LocalContext.current
 
-    // Load persisted stats on first render
+    // Load persisted stats on first render. They are only a SEED for
+    // before the first live broadcast: once a session is broadcasting
+    // (sessionStart > 0) the live values are authoritative — including
+    // peopleNow == 0 after the last client disconnects. The previous
+    // `if (live > 0) live else saved` fallback pinned "HELPING NOW" at a
+    // stale >0 forever after clients left.
     val savedStats = remember { KindnessService.getStats(context) }
-    val dataDonated = if (appState.kindnessDataDonated > 0) appState.kindnessDataDonated else savedStats.dataDonated
-    val peopleNow = if (appState.kindnessPeopleNow > 0) appState.kindnessPeopleNow else savedStats.peopleNow
-    val peopleTotal = if (appState.kindnessPeopleTotal > 0) appState.kindnessPeopleTotal else savedStats.peopleTotal
-    val sessionStart = if (appState.kindnessSessionStart > 0) appState.kindnessSessionStart else savedStats.sessionStart
+    val hasLiveStats = appState.kindnessSessionStart > 0
+    val dataDonated = if (hasLiveStats) appState.kindnessDataDonated else savedStats.dataDonated
+    val peopleNow = if (hasLiveStats) appState.kindnessPeopleNow else savedStats.peopleNow
+    val peopleTotal = if (hasLiveStats) appState.kindnessPeopleTotal else savedStats.peopleTotal
+    val sessionStart = if (hasLiveStats) appState.kindnessSessionStart else savedStats.sessionStart
 
     val isActive = appState.isKindnessEnabled
 
