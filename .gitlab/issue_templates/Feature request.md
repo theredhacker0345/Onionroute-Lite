@@ -1,11 +1,3 @@
----
-name: Feature Request
-about: Suggest a feature for OnionRoute Lite
-title: '[FEATURE] '
-labels: enhancement
-assignees: darkmaster0345
----
-
 ## Feature Description
 <!-- A clear description of the feature you'd like -->
 

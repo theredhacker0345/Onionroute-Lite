@@ -13,7 +13,7 @@ Categories:
 
 License: GPL-3.0-or-later
 
-AuthorName: darkmaster0345
+AuthorName: Ubaid ur Rehman
 AuthorWebSite: https://gitlab.com/theredhacker0345
 WebSite: https://gitlab.com/theredhacker0345/Onionroute-Lite
 SourceCode: https://gitlab.com/theredhacker0345/Onionroute-Lite
@@ -99,15 +99,17 @@ Builds:
       - app/src/main/jniLibs/armeabi-v7a/libsnowflake.so
       - app/src/main/jniLibs/armeabi-v7a/libsnowflake-proxy.so
       - app/src/main/jniLibs/armeabi-v7a/libtun2socks.so
+      - app/src/main/jniLibs/armeabi-v7a/libwebtunnel.so
       - app/src/main/jniLibs/arm64-v8a/libtor.so
       - app/src/main/jniLibs/arm64-v8a/libobfs4proxy.so
       - app/src/main/jniLibs/arm64-v8a/libsnowflake.so
       - app/src/main/jniLibs/arm64-v8a/libsnowflake-proxy.so
       - app/src/main/jniLibs/arm64-v8a/libtun2socks.so
+      - app/src/main/jniLibs/arm64-v8a/libwebtunnel.so
 
 MaintainerNotes: |
   Native binaries (libtor.so, libobfs4proxy.so, libsnowflake.so,
-  libsnowflake-proxy.so, libtun2socks.so) are built from source during
+  libsnowflake-proxy.so, libtun2socks.so, libwebtunnel.so) are built from source during
   the F-Droid build process using the scripts in the scripts/ directory.
 
   The scanignore directive tells F-Droid's scanner to skip these
