@@ -29,7 +29,7 @@ default:
   before_script:
     - export DEBIAN_FRONTEND=noninteractive
     - apt-get update -qq
-    - apt-get install -y --no-install-recommends bash bc ca-certificates curl file git make perl python3 python3-yaml unzip
+    - apt-get install -y --no-install-recommends advancecomp bash bc ca-certificates curl file git make perl python3 python3-yaml unzip
     - mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
     - |
       if [ ! -x "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
@@ -132,6 +132,23 @@ android_verify:
     - ./scripts/build-all.sh arm64-v8a "$ANDROID_NDK_HOME"
     - ./scripts/build-all.sh x86_64 "$ANDROID_NDK_HOME"
     - ./gradlew assembleFdroidDebug lintFdroidDebug assembleFdroidRelease --no-daemon --stacktrace
+    # Smallest-APK recompression: advzip (iterative DEFLATE search,
+    # zopfli-class) shrinks zip entries ~4-5% beyond Gradle's default
+    # compression. Measured on the arm64 release: -z2 (8s) reached
+    # 19,988,941 bytes vs -z4's (166s) 19,971,769 and Gradle's 21,031,936
+    # (pre-font-subset), so -z2 is the right trade-off. Runs on the
+    # unsigned APKs in place (entry timestamps preserved, so
+    # reproducibility is unaffected); zipalign -c then verifies alignment
+    # survived. F-Droid rebuilds upstream and does not use this step.
+    - |
+      for apk in app/build/outputs/apk/fdroid/debug/*.apk app/build/outputs/apk/fdroid/release/*.apk; do
+        test -f "$apk" || continue
+        before=$(stat -c%s "$apk")
+        advzip -z2 "$apk" >/dev/null
+        after=$(stat -c%s "$apk")
+        printf 'advzip %s: %s -> %s bytes\n' "$apk" "$before" "$after"
+        "$ANDROID_SDK_ROOT/build-tools/34.0.0/zipalign" -c -v 4 "$apk" >/dev/null
+      done
     - |
       for abi in armeabi-v7a arm64-v8a; do
         for library in libtor.so libobfs4proxy.so libsnowflake.so libsnowflake-proxy.so libtun2socks.so libwebtunnel.so; do
