@@ -1,4 +1,7 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 # ══════════════════════════════════════════════════════════════
 # Build hev-socks5-tunnel for Android (multi-ABI)
 # ══════════════════════════════════════════════════════════════
@@ -15,7 +18,7 @@
 # hev-socks5-tunnel uses ndk-build which natively supports
 # multiple ABIs via APP_ABI in Application.mk.
 #
-# License: GPLv3 (F-Droid compatible)
+# License: MIT (upstream hev-socks5-tunnel, Copyright (c) 2022 hev; see THIRD-PARTY-LICENSES.md)
 # Source: https://github.com/heiher/hev-socks5-tunnel
 #
 # Prerequisites:

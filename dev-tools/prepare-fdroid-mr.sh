@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 # ══════════════════════════════════════════════════════════════
 # prepare-fdroid-mr.sh
 # ══════════════════════════════════════════════════════════════
@@ -84,7 +87,7 @@ fi
 
 echo ""
 echo "=== Step 5: Push to origin ==="
-echo "Push the metadata update to your GitHub repo?"
+echo "Push the metadata update to your GitLab fork?"
 read -p "Press Enter to continue, or Ctrl+C to abort..." _
 git push origin main
 

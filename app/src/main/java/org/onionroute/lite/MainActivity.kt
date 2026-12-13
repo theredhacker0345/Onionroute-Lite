@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 package org.onionroute.lite
 
 import android.content.BroadcastReceiver
@@ -26,7 +29,6 @@ import org.onionroute.lite.service.TorService
 import org.onionroute.lite.service.TorVpnService
 import org.onionroute.lite.util.IconSwitcher
 import org.onionroute.lite.tor.BridgeConfig
-import org.onionroute.lite.tor.BridgeUpdater
 import org.onionroute.lite.tor.TorCircuit
 import org.onionroute.lite.ui.OnionRouteAppState
 import org.onionroute.lite.ui.OnionRouteNavigation
@@ -127,25 +129,6 @@ class MainActivity : ComponentActivity() {
         // Load custom bridges from BridgeConfig
         val bridgeConfig = BridgeConfig(this)
         appState.updateCustomBridges(bridgeConfig.getCustomBridges())
-
-        // ── Fetch alive bridges from GitHub in background ──────
-        // PERF/PRIVACY: only prefetch when bridges are actually in use.
-        // Previously EVERY app start hit raw.githubusercontent.com once the
-        // 24h cache TTL expired — a wasted request (and IP disclosure to
-        // GitHub) for users who never enable any bridge. Users WITH bridges
-        // still get fresh lists before their next tor start; everyone else
-        // skips the round-trip entirely.
-        // BridgeUpdater.fetchBridges() itself also short-circuits while its
-        // cache is <24h old.
-        val bridgesInUse = prefs.getBoolean(Constants.PREF_SNOWFLAKE_ENABLED, false) ||
-                prefs.getBoolean(Constants.PREF_OBFS4_ENABLED, false) ||
-                prefs.getBoolean(Constants.PREF_WEBTUNNEL_ENABLED, false) ||
-                bridgeConfig.getCustomBridges().isNotEmpty()
-        if (bridgesInUse) {
-            appScope.launch(Dispatchers.IO) {
-                BridgeUpdater.get(this@MainActivity).fetchBridges()
-            }
-        }
 
         // ── Restore circuit viewer / exit country / kindness level ──
         appState.exitCountry = prefs.getString(Constants.PREF_EXIT_COUNTRY, "") ?: ""

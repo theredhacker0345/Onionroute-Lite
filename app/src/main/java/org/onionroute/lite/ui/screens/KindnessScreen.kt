@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 package org.onionroute.lite.ui.screens
 
 import androidx.compose.animation.animateColorAsState

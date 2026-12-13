@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 package org.onionroute.lite.tor
 
 import android.content.Context
@@ -391,11 +394,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
         val obfs4Path = getBinaryPath(Constants.BINARY_OBFS4PROXY)
         val webtunnelPath = getBinaryPath(Constants.BINARY_WEBTUNNEL)
 
-        // BridgeUpdater — fetches alive bridges from GitHub at runtime.
-        // Falls back to hardcoded bridges in Constants.kt if fetch fails.
-        // Use the process-wide singleton so the cache is shared with
-        // MainActivity (which triggers fetchBridges on startup).
-        val bridgeUpdater = BridgeUpdater.get(context)
+        // Built-in bridges come from Constants.kt; users can add their own
+        // via the Bridge screen (BridgeConfig). There is no runtime fetch.
 
         // Bridge lines and their ClientTransportPlugin registrations are
         // collected first, then emitted. Tor REQUIRES a ClientTransportPlugin
@@ -456,13 +456,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
 
         if (useSnowflake) {
             if (pluginAvailable("snowflake")) {
-                val bridges = bridgeUpdater.getBridges("snowflake")
-                if (bridges.isNotEmpty()) {
-                    Log.i(tag, "Using ${bridges.size} snowflake bridges from BridgeUpdater")
-                } else {
-                    Log.i(tag, "No runtime snowflake bridges — using hardcoded")
-                }
-                addBridges(bridges.ifEmpty { listOf(snowflakeFallbackLine()) }, "snowflake")
+                Log.i(tag, "Using hardcoded snowflake bridge")
+                addBridges(listOf(snowflakeFallbackLine()), "snowflake")
             } else {
                 Log.e(tag, "Snowflake requested but libsnowflake.so not found in $nativeLibDir — skipping Snowflake bridges")
             }
@@ -470,13 +465,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
 
         if (useObfs4) {
             if (pluginAvailable("obfs4")) {
-                val bridges = bridgeUpdater.getBridges("obfs4")
-                if (bridges.isNotEmpty()) {
-                    Log.i(tag, "Using ${bridges.size} obfs4 bridges from BridgeUpdater")
-                } else {
-                    Log.i(tag, "No runtime obfs4 bridges — using hardcoded")
-                }
-                addBridges(bridges.ifEmpty { Constants.DEFAULT_OBFS4_BRIDGES }, "obfs4")
+                Log.i(tag, "Using ${Constants.DEFAULT_OBFS4_BRIDGES.size} hardcoded obfs4 bridges")
+                addBridges(Constants.DEFAULT_OBFS4_BRIDGES, "obfs4")
             } else {
                 Log.e(tag, "obfs4 requested but libobfs4proxy.so not found in $nativeLibDir — skipping obfs4 bridges")
             }
@@ -484,13 +474,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
 
         if (useWebTunnel) {
             if (pluginAvailable("webtunnel")) {
-                val bridges = bridgeUpdater.getBridges("webtunnel")
-                if (bridges.isNotEmpty()) {
-                    Log.i(tag, "Using ${bridges.size} webtunnel bridges from BridgeUpdater")
-                } else {
-                    Log.i(tag, "No runtime webtunnel bridges — using hardcoded")
-                }
-                addBridges(bridges.ifEmpty { Constants.DEFAULT_WEBTUNNEL_BRIDGES }, "webtunnel")
+                Log.i(tag, "Using ${Constants.DEFAULT_WEBTUNNEL_BRIDGES.size} hardcoded webtunnel bridges")
+                addBridges(Constants.DEFAULT_WEBTUNNEL_BRIDGES, "webtunnel")
             } else {
                 // WebTunnel IS a pluggable transport: it needs its own client
                 // binary (libwebtunnel.so) registered via ClientTransportPlugin.
@@ -534,9 +519,8 @@ private const val MIN_BINARY_SIZE = 128L * 1024L
             // ── Outside-controlled section ─────────────────────────────
             //
             // Pluggable-transport registrations and Bridge lines are the only
-            // content here that did not originate in this method: the bridge
-            // list is fetched from a third-party repository at runtime
-            // (BridgeUpdater) and custom bridges are typed, pasted, imported or
+            // content here that did not originate in this method: the built-in
+            // bridge lines come from Constants.kt and custom bridges are typed, pasted, imported or
             // QR-scanned by the user. Each one is written verbatim, so each one
             // must have passed BridgeConfig.validateBridgeLine first.
             //

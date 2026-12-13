@@ -6,11 +6,12 @@
 > fixed in subsequent commits. The current release APK (built from commit
 > `6fd85d3` and later) no longer exhibits any of these issues.
 >
-> **Verification:** The CI workflow at `.github/workflows/android-build.yml`
-> runs `lintFdroidDebug` on every push and uploads the report as an artifact.
-> The release build (`assembleFdroidRelease`) is triggered by tag pushes and
-> is verified to have `debuggable=false`, no `PreviewActivity`, no
-> `ProfileInstallReceiver`, and all 4 ABIs present.
+> **Verification:** The manual GitLab CI job `android_verify` in
+> `.gitlab-ci.yml` (Build -> Pipelines -> Run pipeline) runs
+> `lintFdroidDebug` and uploads the report as an artifact. The release build
+> (`assembleFdroidRelease`) is verified to have `debuggable=false`, no
+> `PreviewActivity`, no `ProfileInstallReceiver`, and the ARM ABIs present.
+> No pipeline runs automatically on pushes or tags.
 
 **APK:** `onionroute-lite-test.apk`  
 **Size:** 58.2 MB (61,100,352 bytes)  

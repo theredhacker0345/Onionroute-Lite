@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
+
 package org.onionroute.lite.tor
 
 import android.content.Context
@@ -193,7 +196,6 @@ class BridgeConfig(private val context: Context) {
 
     /**
      * Decodes common HTML entities in bridge lines (defensive).
-     * Same set as BridgeUpdater.decodeHtmlEntities.
      */
     private fun decodeHtmlEntities(s: String): String {
         return s
@@ -256,12 +258,11 @@ class BridgeConfig(private val context: Context) {
          * This is the trust boundary for everything that becomes a `Bridge`
          * directive. All of it is attacker-influenced:
          *
-         *   - the runtime bridge list is downloaded over HTTPS from a third-party
-         *     repository (BridgeUpdater) and cached, and a JSON string may legally
-         *     carry a real CR/LF (JSON `"\n"` decodes to a newline, not two
-         *     characters). BridgeUpdater decodes HTML entities but does not strip
-         *     control characters, and `&#10;`/`&#13;` style entities do not even
-         *     need to be present for the payload to arrive.
+         *   - a pasted or imported bridge line may legally carry a real CR/LF
+         *     (JSON `"\n"` decodes to a newline, not two characters). Decoding
+         *     HTML entities does not strip control characters, and
+         *     `&#10;`/`&#13;` style entities do not even need to be present
+         *     for the payload to arrive.
          *   - custom bridges are typed, pasted, imported or QR-scanned by the user,
          *     i.e. arbitrary text from an arbitrary camera.
          *

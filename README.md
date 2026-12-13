@@ -31,7 +31,7 @@
 | **Snowflake Bridge** | Censorship circumvention via WebRTC proxies |
 | **obfs4 Bridges** | Built-in default bridges for additional circumvention |
 | **WebTunnel** | Mimics HTTPS traffic to defeat deep packet inspection |
-| **CI-Verified Bridges** | GitHub Actions health-checks bridges every hour; the app fetches alive bridges at runtime |
+| **Built-in Bridges** | Hardcoded obfs4/WebTunnel/Snowflake bridges in `Constants.kt`, plus custom bridge import (QR/paste) |
 | **Per-App Routing** | Select which apps use Tor; rules apply live to a running VPN |
 | **.onion Access** | Automatic via Tor routing |
 | **Bandwidth Monitor** | Real-time speed + cumulative totals (upload & download) |
@@ -129,12 +129,12 @@ This produces the following in `app/src/main/jniLibs/<abi>/`:
 
 | Binary | Size (approx) | Source |
 |--------|--------------|--------|
-| `libtor.so` | ~6 MB | tor 0.4.8.13 |
+| `libtor.so` | ~6 MB | tor 0.4.9.8 |
 | `libobfs4proxy.so` | ~6 MB | obfs4proxy 0.0.14 |
 | `libsnowflake.so` | ~5 MB | snowflake 2.10.1 |
 | `libsnowflake-proxy.so` | ~33 MB | snowflake proxy 2.10.1 |
-| `libtun2socks.so` | ~100 KB | hev-socks5-tunnel 3.0.5 |
-| `libwebtunnel.so` | ~8 MB | webtunnel client (required for the WebTunnel toggle) |
+| `libtun2socks.so` | ~100 KB | hev-socks5-tunnel 2.15.0 |
+| `libwebtunnel.so` | ~8 MB | webtunnel client v0.0.7 (required for the WebTunnel toggle) |
 
 ### Step 2: Build the APK
 
@@ -273,7 +273,6 @@ onionroute-lite/
 |   +-- proguard-rules.pro              # ProGuard rules
 |   +-- src/main/
 |       +-- AndroidManifest.xml
-|       +-- assets/tor/torrc.template   # Base tor configuration
 |       +-- java/org/onionroute/lite/
 |       |   +-- Constants.kt            # All app constants
 |       |   +-- MainActivity.kt         # Main UI (Jetpack Compose)
@@ -284,15 +283,12 @@ onionroute-lite/
 |       |   |   +-- KindnessService.kt  # Snowflake proxy service
 |       |   |   +-- AppSelectionManager.kt # Per-app routing rules
 |       |   |   +-- BootReceiver.kt     # Auto-start on boot
-|       |   |   +-- ConnectTileService.kt
-|       |   |   +-- RefreshTileService.kt
+|       |   |   +-- TorQuickTileService.kt  # Connect + Refresh QS tiles
 |       |   +-- tor/
 |       |   |   +-- TorProcessManager.kt # Manages tor binary + torrc generation
 |       |   |   +-- TorControlConnection.kt # Control port client
 |       |   |   +-- BandwidthTracker.kt # Bandwidth stats
-|       |   |   +-- BridgeUpdater.kt    # Runtime CI-verified bridge fetcher
 |       |   |   +-- BridgeConfig.kt     # Bridge configuration
-|       |   |   +-- WebTunnelConfig.kt  # WebTunnel bridge config
 |       |   +-- ui/
 |       |       +-- screens/            # Compose screens
 |       |       +-- theme/Theme.kt      # OnionRoute design system
@@ -317,6 +313,7 @@ onionroute-lite/
 +-- .gitlab-ci.yml                      # Manual-only GitLab CI pipeline
 +-- docs/GITLAB_CI.md                   # Manual job and runner requirements
 +-- LICENSE                             # GPL-3.0-or-later
++-- ATTRIBUTIONS.md                     # EcoTrace / Orbot attributions
 +-- THIRD-PARTY-LICENSES.md             # Font & dependency licenses
 +-- PRIVACY_POLICY.md                   # Privacy policy
 +-- CHANGELOG.md                        # Version changelog
@@ -360,56 +357,18 @@ All contributions must be compatible with GPL-3.0-or-later.
 
 ## Acknowledgements
 
-### Battery and energy profiling — [EcoTrace](https://github.com/theredhacker0345/Eco-Trace)
+### Eco efficiency — [EcoTrace](https://github.com/theredhacker0345/Eco-Trace)
 
-The energy-efficiency work in this release was done using **EcoTrace**'s rule
-set — the Android Energy Intelligence Platform by
-[theredhacker0345](https://github.com/theredhacker0345).
-
-EcoTrace's distinguishing claim is that it finds not just *what* drains a
-battery's worth of energy but *why* the code architecture causes it, and its
-23-pattern detector catalogue is what this app was audited against. Three of
-its rules found real problems here:
-
-| Rule | Finding in OnionRoute Lite | Fix |
-|---|---|---|
-| **N01 / N06** — network call inside a loop, polling where an event would do | The exit-IP probe issued an HTTPS-through-Tor request every 15s for the whole session — 5,760 multi-hop Tor transactions per connected day | Made event-driven off `SIGNAL NEWNYM`, with a 5-minute backstop: **5,760 → 288/day** |
-| **N06 / N01** — `LaunchedEffect` poller outliving the screen | The Circuit Viewer refreshed `GETINFO circuit-status` every 5s inside a composition-scoped loop, which survives screen-off and the Home button | `repeatOnLifecycle(STARTED)`, and 5s → 15s (circuits rotate over minutes, not seconds) |
-| **N01 (adjacent)** — needless work at 1Hz | `broadcastBandwidth` rebuilt the entire notification — including two `PendingIntent` allocations — once per second, because that is Tor's `BW` event rate | Throttled to 5s. **86,400 → ~17,280 notification rebuilds/day.** The in-app graph still updates at 1Hz |
-
-Two more worth recording because the tool's own detector missed them and they
-were found by reading its rule *semantics* rather than its regexes:
-
-- **`Service` with no `stopSelf` on a terminal path.** EcoTrace treats one
-  `stopSelf()` anywhere in a class as proof of termination, so all three of this
-  app's services pass its A01 check — while `TorVpnService.stopVpn()` genuinely
-  could reach a foreground state with a live notification and nothing left to
-  clear it. Fixed by making teardown idempotent rather than early-returning.
-- **Coroutine timers and Compose animations are invisible to the pattern
-  matcher.** EcoTrace's N01 requires an OkHttp-style call site within 16 lines
-  of the loop header, and A04 requires `ValueAnimator.INFINITE`. Neither fires
-  on `while (true) { … delay(n) }` or `rememberInfiniteTransition`, which is how
-  these anti-patterns are now idiomatically written — in Kotlin and Compose.
-  A Kotlin/Compose-aware detector would be a genuinely useful upstream
-  contribution.
-
-Also of note: EcoTrace's `getentropy` finding does **not** apply here. It
-correctly flagged a weak undefined `getentropy` in `libtor.so`, and traced it to
-OpenSSL 1.1.1w's `rand_unix.c`, which guards the call at runtime and falls back
-to `/dev/urandom`. `getentropy` is absent from Bionic below API 28, so Android
-6.0 never calls it — the weak undefined symbol does not fail the link. Worth
-knowing before anyone relinks tor against API ≥ 28 stubs.
-
-Full rule catalogue and methodology:
-<https://github.com/theredhacker0345/Eco-Trace>
-
+EcoTrace was used on this repo to make it eco-efficient (battery/energy
+auditing of polling loops, timers, and notification rebuilds). Details:
+[ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 ---
 
 ## License
 
 ```
 OnionRoute Lite — A minimal Tor client for Android
-Copyright (C) 2024 darkmaster0345
+Copyright (C) 2024-2026 Ubaid ur Rehman and OnionRoute Lite contributors
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -425,53 +384,6 @@ Full license: [LICENSE](LICENSE)
 | Tor | BSD-3-Clause |
 | obfs4proxy | BSD-3-Clause |
 | Snowflake | BSD-3-Clause |
-| hev-socks5-tunnel | GPL-3.0 |
+| hev-socks5-tunnel | MIT |
+| WebTunnel | BSD-3-Clause |
 | Bundled fonts | SIL Open Font License v1.1 |
-
-<!-- BRIDGE-HEALTH-START -->
-## Bridge Health
-
-![Bridge Status](https://img.shields.io/badge/bridges-8/8%20alive-00E5C4?style=for-the-badge&labelColor=1A1A1A)
-![Checks](https://img.shields.io/badge/checks-100-0D0D0D?style=for-the-badge&labelColor=1A1A1A)
-
-A maintainer can manually start the GitLab bridge-health diagnostic job to test bundled bridges and generate review artifacts. The job never swaps bridges, changes this repository, creates a release, or commits to `main`. The app fetches the reviewed [`alive_bridges.json`](bridge-health/alive_bridges.json) from the canonical GitLab project; publishing a newer file requires a normal reviewed commit.
-
-**Last check:** `2026-07-13T16:09:14+00:00`
-
-| Bridge | Type | Status | Bootstrap | Failures | History |
-|--------|------|--------|-----------|----------|---------|
-| `80.96.58.89:9130` | obfs4 | ✅ alive | 0.13s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `129.151.27.14:3721` | obfs4 | ✅ alive | 0.06s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `82.64.193.83:12867` | obfs4 | ✅ alive | 0.09s | 0 | 🟩🟩🟨🟩🟩🟩 |
-| `89.40.206.72:37171` | obfs4 | ✅ alive | 0.02s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `159.203.18.175:5846` | obfs4 | ✅ alive | 0.02s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `159.69.22.241:443` | webtunnel | ✅ alive | 0.1s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `67.205.142.190:9889` | webtunnel | ✅ alive | 0.02s | 0 | 🟩🟩🟩🟩🟩🟩 |
-| `192.0.2.3:80` | snowflake | ✅ alive | 1.29s | 0 | 🟩🟩🟩🟩🟩🟩 |
-
-*History: 🟩 alive · 🟨 timeout · 🟥 dead · 🟧 error · ⬜ no data (last 6 checks)*
-
-<details>
-<summary>How it works</summary>
-
-1. When a maintainer manually starts `bridge_health_diagnostics` in GitLab, a runner tests all bridges in `Constants.kt`:
-   - **obfs4 / webtunnel**: TCP connectivity check to the bridge's IP:port
-   - **snowflake**: HTTPS HEAD to the broker URL + UDP STUN Binding Request to each STUN server (the bridge line's IP is a virtual placeholder)
-2. If any bridge has 2+ consecutive failures, the diagnostic artifact may include candidate replacements:
-   - Fetch replacement bridges from Tor Project's BridgeDB (multiple requests per transport type)
-   - Filter out documentation/test addresses (RFC 3849 IPv6, RFC 5737 IPv4)
-   - TCP-test each candidate (5s timeout)
-   - Propose same-transport or cross-transport alternatives for maintainer review
-   - Keep Snowflake unchanged (the bridge line is a fixed virtual placeholder pointing at the Tor Project broker)
-3. Save results, candidate data, a decision, and a proposed `alive_bridges.json` as job artifacts
-4. A maintainer reviews the artifacts and, if appropriate, makes a normal reviewed GitLab commit
-
-The app uses a 3-layer bridge sourcing strategy:
-1. **Runtime JSON** — fetches reviewed `alive_bridges.json` from GitLab
-2. **Local cache** — last successful fetch (works offline, 24h validity)
-3. **Hardcoded** — `Constants.kt` fallback (changed only through reviewed source commits)
-
-Pipeline details: [`docs/GITLAB_CI.md`](docs/GITLAB_CI.md)
-
-</details>
-<!-- BRIDGE-HEALTH-END -->

@@ -1,6 +1,6 @@
 # OnionRoute Lite — Privacy Policy
 
-**Last updated: 2026**
+**Last updated: 2026-12**
 
 OnionRoute Lite is a free, open-source Tor client for Android. This privacy policy explains what data the app collects and how it handles your privacy.
 
@@ -61,7 +61,7 @@ When the kill switch is enabled and Tor disconnects unexpectedly:
 
 OnionRoute Lite is open-source software licensed under GPL-3.0-or-later. You can inspect the source code to verify all claims in this privacy policy:
 
-Source code: https://github.com/darkmaster0345/onionroute-lite
+Source code: https://gitlab.com/theredhacker0345/Onionroute-Lite
 
 ## Changes to This Policy
 
@@ -70,4 +70,4 @@ If this privacy policy changes, the updated version will be included in the app'
 ## Contact
 
 For privacy questions, open an issue on the project's issue tracker:
-https://github.com/darkmaster0345/onionroute-lite/issues
+https://gitlab.com/theredhacker0345/Onionroute-Lite/-/issues
