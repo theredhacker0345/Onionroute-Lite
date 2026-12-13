@@ -76,7 +76,7 @@ Repo: https://gitlab.com/theredhacker0345/Onionroute-Lite.git
 Builds:
   - versionName: '1.0.0'
     versionCode: 1000
-    commit: f62c42c2fd18e5013b43a26ea2f4589a71324abb
+    commit: 6769e31241c18c7a8da3484c430b7a6ab644b36a
     subdir: app
     gradle:
       - fdroid
